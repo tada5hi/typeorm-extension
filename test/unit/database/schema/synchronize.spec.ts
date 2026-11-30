@@ -311,7 +311,7 @@ describe('export surface', () => {
 
         expect(lib).not.toHaveProperty('MigrationExecutor');
         expect(lib).not.toHaveProperty('withMigrationRunner');
-        expect(lib).not.toHaveProperty('withTransaction');
+        expect(lib).not.toHaveProperty('withMigrationTransaction');
         expect(lib).not.toHaveProperty('listUserTableNames');
         expect(lib).not.toHaveProperty('buildUserTablesStatement');
         expect(lib).not.toHaveProperty('scanMigrationSource');

@@ -1,6 +1,6 @@
 import type { DataSource, Migration, QueryRunner } from 'typeorm';
 import { ForbiddenTransactionModeOverrideError, InstanceChecker } from 'typeorm';
-import { MigrationExecutor, withMigrationRunner, withTransaction } from './execution';
+import { MigrationExecutor, withMigrationRunner, withMigrationTransaction } from './execution';
 import { isMigrationPlanEmpty, planDatabaseMigrations } from './plan';
 import type { MigrationRunOptions } from './types';
 
@@ -86,7 +86,7 @@ async function execute(
 
     if (mode === 'all') {
         if (plan.legacy.length > 0 || marker) {
-            await withTransaction(queryRunner, true, async () => {
+            await withMigrationTransaction(queryRunner, true, async () => {
                 for (const migration of plan.legacy) {
                     await run(migration);
                 }
@@ -98,7 +98,7 @@ async function execute(
         }
 
         if (plan.pending.length > 0) {
-            await withTransaction(queryRunner, true, async () => {
+            await withMigrationTransaction(queryRunner, true, async () => {
                 for (const migration of plan.pending) {
                     await run(migration);
                 }
@@ -111,15 +111,15 @@ async function execute(
     const fallback = mode === 'each';
 
     for (const migration of plan.legacy) {
-        await withTransaction(queryRunner, migration.instance?.transaction ?? fallback, () => run(migration));
+        await withMigrationTransaction(queryRunner, migration.instance?.transaction ?? fallback, () => run(migration));
     }
 
     if (marker) {
-        await withTransaction(queryRunner, fallback, () => adopt(marker));
+        await withMigrationTransaction(queryRunner, fallback, () => adopt(marker));
     }
 
     for (const migration of plan.pending) {
-        await withTransaction(queryRunner, migration.instance?.transaction ?? fallback, () => run(migration));
+        await withMigrationTransaction(queryRunner, migration.instance?.transaction ?? fallback, () => run(migration));
     }
 
     return executed;

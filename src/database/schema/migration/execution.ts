@@ -20,7 +20,7 @@ export class MigrationExecutor extends BaseMigrationExecutor {
  * Mirrors typeorm's executePendingMigrations: a transaction already open on the
  * query runner is joined, one started here is rolled back on failure.
  */
-export async function withTransaction(
+export async function withMigrationTransaction(
     queryRunner: QueryRunner,
     enabled: boolean,
     fn: () => Promise<void>,
