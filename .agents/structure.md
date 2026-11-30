@@ -32,7 +32,7 @@ typeorm-extension/
 │   │   ├── schema/             # schema level ops against an initialized DataSource / QueryRunner
 │   │   │   ├── synchronize.ts  # synchronizeDatabaseSchema — run migrations or synchronize()
 │   │   │   ├── drift.ts        # getSchemaDrift / assertSchemaMatchesMetadata
-│   │   │   ├── snapshot/       # getSchemaSnapshot / compareSchemaSnapshots (prove a baseline)
+│   │   │   ├── snapshot/       # getSchemaSnapshot / compareSchemaSnapshots (check a baseline)
 │   │   │   ├── alter/          # guarded renameIndex / renameForeignKey / changeColumnType / withForeignKeyChecksDisabled
 │   │   │   └── alter/statements.ts # PURE per-dialect DDL builders (+ dialect.ts — find/resolveSchemaDialect)
 │   │   ├── error/              # isDatabaseUniqueViolationError / isDatabaseForeignKeyViolationError / isDatabaseLockConflictError / readDatabaseErrorCode

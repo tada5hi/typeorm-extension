@@ -454,6 +454,22 @@ describe('database/schema/snapshot/compare', () => {
             )).toEqual([]);
         });
 
+        it('reports the one changed pair of a duplicated key at the bare key', () => {
+            const check = (definition: string | null) => ({ expression: 'x > 0', definition });
+
+            expect(compareSchemaSnapshots(
+                snapshot([table('user', { checks: [check(null), check('A')] })]),
+                snapshot([table('user', { checks: [check('B'), check(null)] })]),
+            )).toEqual([
+                {
+                    path: 'tables.user.checks.x > 0',
+                    kind: 'changed',
+                    expected: check('A'),
+                    actual: check('B'),
+                },
+            ]);
+        });
+
         it('reports an extra duplicate', () => {
             const differences = compareSchemaSnapshots(
                 snapshot([table('user', { checks: [{ expression: 'x > 0', definition: null }] })]),

@@ -164,10 +164,12 @@ await generateMigration({
 Make the generated class extend `MigrationBaseline`, move the chain it replaces into the `legacy` location and
 declare it as above.
 
-### Proving a baseline
+### Checking a baseline
 
-A baseline replaces the chain, so a test should show that both create the same schema. Build the schema three ways and
-compare the snapshots:
+A baseline replaces the chain, so a test should compare the schemas both create. Build the schema three ways and
+compare the snapshots. A snapshot holds only the properties listed below, so equal snapshots mean that the baseline
+and the chain agree on those, not that the schemas are identical (triggers and sequence options, for instance, are
+not compared):
 
 - A: a fresh database, the legacy chain run by typeorm's own runner.
 - B: a fresh database, the baseline run by `runDatabaseMigrations`.
@@ -232,7 +234,9 @@ writes nothing. `compareSchemaSnapshots(expected, actual)` returns the differenc
 | `tables.<table>.checks\|exclusions.<key>`                   | the name, or the expression if unnamed          |
 | `views.<view>`                                              | a view                                          |
 
-Keys which occur more than once (unnamed duplicates) get a `#<n>` suffix, such as `tables.gadget.indices.a,b#1`.
+Entries which share a key (unnamed duplicates) are matched pairwise first. When one entry of the key is left on each
+side, it is reported as `changed` at the bare key. Otherwise the leftover entries are reported as `missing` or `extra`
+with a `#<n>` suffix, such as `tables.gadget.indices.a,b#1`.
 
 What a snapshot covers:
 
