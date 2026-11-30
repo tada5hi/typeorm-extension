@@ -60,7 +60,10 @@ function table(name: string, row: Row = {}): Row {
         name,
         temporal: 0,
         lockEscalation: 'TABLE',
-        history: null,
+        historySchema: null,
+        historyName: null,
+        historyGenerated: 0,
+        changeTracking: null,
         retention: null,
         retentionUnit: null,
         period: null,
@@ -93,6 +96,7 @@ function column(tableName: string, name: string, row: Row = {}): Row {
         mask: null,
         default: null,
         defaultName: null,
+        unpadded: 0,
         encryption: null,
         xmlCollection: 0,
         rule: 0,
@@ -136,6 +140,29 @@ function module(type: string, name: string, definition: string | null, row: Row 
     };
 }
 
+function aliasType(name: string, row: Row = {}): Row {
+    return {
+        name,
+        type: 'int',
+        maxLength: 4,
+        precision: 10,
+        scale: 0,
+        nullable: true,
+        collation: null,
+        rule: 0,
+        boundDefault: 0,
+        ...row,
+    };
+}
+
+const DATETIME2 = {
+    type: 'datetime2',
+    maxLength: 8,
+    precision: 27,
+    scale: 7,
+    nullable: false,
+};
+
 describe('database/schema/snapshot/mssql', () => {
     it('is the mssql reader', () => {
         expect(READERS.mssql).toBe(readMssqlSnapshot);
@@ -170,12 +197,12 @@ describe('database/schema/snapshot/mssql', () => {
         expect(await read({})).toEqual([]);
     });
 
-    it('normalizes catalogue rows into objects', async () => {
-        const objects = await read({
+    it('reads tables with system versioning, change tracking and lock escalation', async () => {
+        expect(await read({
             tables: [
                 table('doc', {
                     temporal: 2,
-                    history: '[doc_history]',
+                    historyName: 'doc_history',
                     retention: 6,
                     retentionUnit: 'MONTH',
                     period: '[s], [e]',
@@ -183,30 +210,65 @@ describe('database/schema/snapshot/mssql', () => {
                 table('doc_history', { temporal: 1 }),
                 table('archive', {
                     temporal: 2,
-                    history: '[other].[archive_history]',
+                    historySchema: 'other',
+                    historyName: 'a]h',
                     retention: -1,
+                    changeTracking: true,
                     lockEscalation: 'AUTO',
                 }),
+                table('plain', { changeTracking: false }),
             ],
+        })).toEqual([
+            object(
+                'table',
+                null,
+                'doc',
+                'PERIOD FOR SYSTEM_TIME ([s], [e]) SYSTEM_VERSIONING = ON (HISTORY_TABLE = [doc_history], HISTORY_RETENTION_PERIOD = 6 MONTH)',
+            ),
+            object('table', null, 'doc_history', ''),
+            object(
+                'table',
+                null,
+                'archive',
+                'SYSTEM_VERSIONING = ON (HISTORY_TABLE = [other].[a]]h], HISTORY_RETENTION_PERIOD = INFINITE) ' +
+                'CHANGE_TRACKING = ON (TRACK_COLUMNS_UPDATED = ON) LOCK_ESCALATION = AUTO',
+            ),
+            object('table', null, 'plain', 'CHANGE_TRACKING = ON (TRACK_COLUMNS_UPDATED = OFF)'),
+        ]);
+    });
+
+    it('names a history table the server named after its table', async () => {
+        const generated = 'MSSQL_TemporalHistoryFor_1141579105';
+
+        expect(await read({
+            tables: [
+                table('doc', {
+                    temporal: 2,
+                    historyName: generated,
+                    historyGenerated: 1,
+                    retention: -1,
+                }),
+                table(generated, { temporal: 1 }),
+            ],
+            columns: [column(generated, 'id')],
+            indexes: [index(generated, `ix_${generated}`, { type: 'CLUSTERED', keys: '[e], [s]' })],
+        })).toEqual([
+            object('table', null, 'doc', 'SYSTEM_VERSIONING = ON (HISTORY_TABLE = [MSSQL_TemporalHistoryFor_doc], HISTORY_RETENTION_PERIOD = INFINITE)'),
+            object('table', null, 'MSSQL_TemporalHistoryFor_doc', ''),
+            object('column', 'MSSQL_TemporalHistoryFor_doc', 'id', 'int NULL'),
+            object('index', 'MSSQL_TemporalHistoryFor_doc', 'ix_MSSQL_TemporalHistoryFor_doc', 'CLUSTERED INDEX ([e], [s])'),
+        ]);
+    });
+
+    it('reads columns of tables and views', async () => {
+        expect(await read({
             columns: [
-                column('doc', 'id', { nullable: false }),
                 column('doc', 's', {
-                    type: 'datetime2',
-                    maxLength: 8,
-                    precision: 27,
-                    scale: 7,
-                    nullable: false,
+                    ...DATETIME2,
                     generatedAlways: 1,
                     hidden: true,
                 }),
-                column('doc', 'e', {
-                    type: 'datetime2',
-                    maxLength: 8,
-                    precision: 27,
-                    scale: 7,
-                    nullable: false,
-                    generatedAlways: 2,
-                }),
+                column('doc', 'e', { ...DATETIME2, generatedAlways: 2 }),
                 column('t', 'id', {
                     nullable: false,
                     seed: '10',
@@ -222,6 +284,8 @@ describe('database/schema/snapshot/mssql', () => {
                 column('t', 'body', {
                     type: 'varchar',
                     maxLength: -1,
+                    collation: 'SQL_Latin1_General_CP1_CI_AS',
+                    unpadded: 1,
                     mask: 'default()',
                 }),
                 column('t', 'price', {
@@ -243,7 +307,6 @@ describe('database/schema/snapshot/mssql', () => {
                     type: 'uniqueidentifier',
                     maxLength: 16,
                     rowguidcol: true,
-                    filestream: false,
                 }),
                 column('t', 'sp', { sparse: true }),
                 column('t', 'cs', {
@@ -257,8 +320,28 @@ describe('database/schema/snapshot/mssql', () => {
                     scale: 3,
                 }),
                 column('t', 'bin', { type: 'binary', maxLength: 16 }),
-                column('legacy', 'id'),
+                column('names', 'name', { type: 'nvarchar', maxLength: 40 }),
             ],
+        })).toEqual([
+            object('column', 'doc', 's', 'datetime2(7) GENERATED ALWAYS AS ROW START HIDDEN NOT NULL'),
+            object('column', 'doc', 'e', 'datetime2(7) GENERATED ALWAYS AS ROW END NOT NULL'),
+            object('column', 't', 'id', 'int IDENTITY(10, 5) NOT FOR REPLICATION NOT NULL'),
+            object('column', 't', 'name', 'nvarchar(20) COLLATE Latin1_General_BIN NULL DEFAULT (N\'x\')'),
+            object('column', 't', 'body', 'varchar(max) COLLATE SQL_Latin1_General_CP1_CI_AS ANSI_PADDING OFF MASKED WITH (FUNCTION = default()) NULL'),
+            object('column', 't', 'price', 'decimal(10, 2) NOT NULL CONSTRAINT [t_price] DEFAULT ((0))'),
+            object('column', 't', 'code', '[other].[code] NULL'),
+            object('column', 't', 'v', 'int AS ([id]+(1)) PERSISTED NULL'),
+            object('column', 't', 'g', 'uniqueidentifier ROWGUIDCOL NULL'),
+            object('column', 't', 'sp', 'int SPARSE NULL'),
+            object('column', 't', 'cs', 'xml COLUMN_SET FOR ALL_SPARSE_COLUMNS NULL'),
+            object('column', 't', 'at', 'time(3) NULL'),
+            object('column', 't', 'bin', 'binary(16) NULL'),
+            object('column', 'names', 'name', 'nvarchar(20) NULL'),
+        ]);
+    });
+
+    it('reads check constraints and foreign keys, named # when the server named them', async () => {
+        expect(await read({
             constraints: [
                 {
                     table: 't',
@@ -270,17 +353,15 @@ describe('database/schema/snapshot/mssql', () => {
                     name: 't_role',
                     definition: 'FOREIGN KEY ([role_id]) REFERENCES [role] ([id]) ON DELETE CASCADE ON UPDATE NO ACTION',
                 },
-                {
-                    table: 'kept',
-                    name: 'kept_legacy',
-                    definition: 'FOREIGN KEY ([legacy_id]) REFERENCES [legacy] ([id]) ON DELETE NO ACTION ON UPDATE NO ACTION',
-                },
-                {
-                    table: 'legacy',
-                    name: 'legacy_n',
-                    definition: 'CHECK (([n]>(0)))',
-                },
             ],
+        })).toEqual([
+            object('constraint', 't', '#', 'CHECK (([id]>(0)))'),
+            object('constraint', 't', 't_role', 'FOREIGN KEY ([role_id]) REFERENCES [role] ([id]) ON DELETE CASCADE ON UPDATE NO ACTION'),
+        ]);
+    });
+
+    it('reads key constraints and indexes', async () => {
+        expect(await read({
             indexes: [
                 index('t', 'PK__t__3213E83F36062480', {
                     type: 'CLUSTERED',
@@ -312,69 +393,119 @@ describe('database/schema/snapshot/mssql', () => {
                     rowLocks: false,
                     pageLocks: false,
                 }),
-                index('legacy', 'legacy_n_index'),
             ],
+        })).toEqual([
+            object('constraint', 't', '#', 'PRIMARY KEY CLUSTERED ([id] DESC)'),
+            object('constraint', 't', 't_name', 'UNIQUE NONCLUSTERED ([name]) IGNORE_DUP_KEY = ON'),
+            object(
+                'index',
+                't',
+                't_filtered',
+                'NONCLUSTERED INDEX ([name], [id] DESC) INCLUDE ([body], [code]) WHERE ([name] IS NOT NULL) ' +
+                'ALLOW_PAGE_LOCKS = OFF OPTIMIZE_FOR_SEQUENTIAL_KEY = ON DISABLED',
+            ),
+            object('index', 't', 't_cs', 'CLUSTERED COLUMNSTORE INDEX ([id], [name]) ORDER ([name]) ALLOW_ROW_LOCKS = OFF ALLOW_PAGE_LOCKS = OFF'),
+        ]);
+    });
+
+    it('reads views, triggers and routines by their text', async () => {
+        expect(await read({
             modules: [
                 module('V', 'names', 'CREATE VIEW names\r\n  AS SELECT name  FROM t WHERE name <> N\'a  b\';\r\n'),
-                module('V', 'legacy', 'CREATE VIEW legacy AS SELECT 1 AS x'),
                 module('TR', 't_touch', 'CREATE TRIGGER t_touch ON t\n  AFTER INSERT AS SET NOCOUNT ON', {
                     table: 't',
                     disabled: true,
                     order: 'INSERT FIRST',
                 }),
-                module('TR', 'legacy_bump', 'CREATE TRIGGER legacy_bump ON legacy AFTER INSERT AS SET NOCOUNT ON', {
-                    table: 'legacy',
-                    disabled: false,
-                }),
                 module('P', 'clear', 'CREATE PROCEDURE clear AS DELETE FROM t', { ansiNulls: false, quotedIdentifier: false }),
                 module('FN', 'plus', 'CREATE FUNCTION plus(@x int) RETURNS int AS BEGIN RETURN @x + 1 END'),
             ],
-            sequences: [
-                { name: 'counter', definition: 'AS bigint START WITH 10 INCREMENT BY 5 MINVALUE 1 MAXVALUE 100 NO CYCLE CACHE 10' },
-            ],
+        })).toEqual([
+            object('view', null, 'names', 'CREATE VIEW names AS SELECT name FROM t WHERE name <> N\'a  b\';'),
+            object('trigger', 't', 't_touch', 'CREATE TRIGGER t_touch ON t AFTER INSERT AS SET NOCOUNT ON DISABLED INSERT FIRST'),
+            object('routine', null, 'clear', 'CREATE PROCEDURE clear AS DELETE FROM t ANSI_NULLS OFF QUOTED_IDENTIFIER OFF'),
+            object('routine', null, 'plus', 'CREATE FUNCTION plus(@x int) RETURNS int AS BEGIN RETURN @x + 1 END'),
+        ]);
+    });
+
+    it('reads sequences and alias types', async () => {
+        expect(await read({
+            sequences: [{ name: 'counter', definition: 'AS bigint START WITH 10 INCREMENT BY 5 MINVALUE 1 MAXVALUE 100 NO CYCLE CACHE 10' }],
             types: [
-                {
-                    name: 'code',
+                aliasType('code', {
                     type: 'nvarchar',
                     maxLength: 20,
-                    precision: 0,
-                    scale: 0,
+                    collation: 'Latin1_General_BIN',
                     nullable: false,
-                    rule: 0,
-                    boundDefault: 0,
-                },
-                {
-                    name: 'amount',
+                }),
+                aliasType('amount', {
                     type: 'numeric',
                     maxLength: 9,
                     precision: 12,
                     scale: 4,
-                    nullable: true,
-                    rule: 0,
-                    boundDefault: 0,
+                }),
+            ],
+        })).toEqual([
+            object('sequence', null, 'counter', 'AS bigint START WITH 10 INCREMENT BY 5 MINVALUE 1 MAXVALUE 100 NO CYCLE CACHE 10'),
+            object('type', null, 'code', 'nvarchar(10) COLLATE Latin1_General_BIN NOT NULL'),
+            object('type', null, 'amount', 'numeric(12, 4)'),
+        ]);
+    });
+
+    it('reads comments as they are', async () => {
+        const comments = [
+            {
+                table: 't',
+                name: 'table',
+                definition: 'things',
+            },
+            {
+                table: 't',
+                name: 'column.name',
+                definition: 'the name',
+            },
+            {
+                table: null,
+                name: 'routine.[plus].parameter.@x',
+                definition: 'the input',
+            },
+        ];
+
+        expect(await read({ comments })).toEqual(comments.map((row) => object('comment', row.table, row.name, row.definition)));
+    });
+
+    it('leaves out what belongs to an excluded table, its history table too', async () => {
+        expect(await read({
+            tables: [
+                table('legacy', {
+                    temporal: 2,
+                    historyName: 'legacy_archive',
+                    retention: -1,
+                }),
+                table('legacy_archive', { temporal: 1 }),
+                table('kept'),
+            ],
+            columns: [column('legacy', 'id'), column('legacy_archive', 'id')],
+            constraints: [
+                {
+                    table: 'kept',
+                    name: 'kept_legacy',
+                    definition: 'FOREIGN KEY ([legacy_id]) REFERENCES [legacy] ([id]) ON DELETE NO ACTION ON UPDATE NO ACTION',
+                },
+                {
+                    table: 'legacy',
+                    name: 'legacy_n',
+                    definition: 'CHECK (([n]>(0)))',
                 },
             ],
+            indexes: [index('legacy', 'legacy_n_index'), index('legacy_archive', 'ix_legacy_archive')],
+            modules: [
+                module('V', 'legacy', 'CREATE VIEW legacy AS SELECT 1 AS x'),
+                module('TR', 'legacy_bump', 'CREATE TRIGGER legacy_bump ON legacy AFTER INSERT AS SET NOCOUNT ON', { table: 'legacy' }),
+                // a routine is no table: one named like an excluded table stays
+                module('P', 'legacy', 'CREATE PROCEDURE legacy AS SELECT 1'),
+            ],
             comments: [
-                {
-                    table: 't',
-                    name: 'table',
-                    definition: 'things',
-                },
-                {
-                    table: 't',
-                    name: 'column.name',
-                    definition: 'the name',
-                },
-                {
-                    table: 't',
-                    name: 'index.t_filtered',
-                    definition: 'by name',
-                },
-                {
-                    table: null,
-                    name: 'routine.[plus].parameter.@x',
-                    definition: 'the input',
-                },
                 {
                     table: 'legacy',
                     name: 'column.id',
@@ -386,61 +517,11 @@ describe('database/schema/snapshot/mssql', () => {
                     definition: 'gone',
                 },
             ],
-        });
-
-        expect(objects).toEqual([
-            object(
-                'table',
-                null,
-                'doc',
-                'PERIOD FOR SYSTEM_TIME ([s], [e]) SYSTEM_VERSIONING = ON (HISTORY_TABLE = [doc_history], HISTORY_RETENTION_PERIOD = 6 MONTH)',
-            ),
-            object('table', null, 'doc_history', ''),
-            object(
-                'table',
-                null,
-                'archive',
-                'SYSTEM_VERSIONING = ON (HISTORY_TABLE = [other].[archive_history], HISTORY_RETENTION_PERIOD = INFINITE) LOCK_ESCALATION = AUTO',
-            ),
-            object('column', 'doc', 'id', 'int NOT NULL'),
-            object('column', 'doc', 's', 'datetime2(7) GENERATED ALWAYS AS ROW START HIDDEN NOT NULL'),
-            object('column', 'doc', 'e', 'datetime2(7) GENERATED ALWAYS AS ROW END NOT NULL'),
-            object('column', 't', 'id', 'int IDENTITY(10, 5) NOT FOR REPLICATION NOT NULL'),
-            object('column', 't', 'name', 'nvarchar(20) COLLATE Latin1_General_BIN NULL DEFAULT (N\'x\')'),
-            object('column', 't', 'body', 'varchar(max) MASKED WITH (FUNCTION = default()) NULL'),
-            object('column', 't', 'price', 'decimal(10, 2) NOT NULL CONSTRAINT [t_price] DEFAULT ((0))'),
-            object('column', 't', 'code', '[other].[code] NULL'),
-            object('column', 't', 'v', 'int AS ([id]+(1)) PERSISTED NULL'),
-            object('column', 't', 'g', 'uniqueidentifier ROWGUIDCOL NULL'),
-            object('column', 't', 'sp', 'int SPARSE NULL'),
-            object('column', 't', 'cs', 'xml COLUMN_SET FOR ALL_SPARSE_COLUMNS NULL'),
-            object('column', 't', 'at', 'time(3) NULL'),
-            object('column', 't', 'bin', 'binary(16) NULL'),
-            object('constraint', 't', '#', 'CHECK (([id]>(0)))'),
-            object('constraint', 't', 't_role', 'FOREIGN KEY ([role_id]) REFERENCES [role] ([id]) ON DELETE CASCADE ON UPDATE NO ACTION'),
+        })).toEqual([
+            object('table', null, 'kept', ''),
             // a foreign key of a kept table to an excluded one stays
             object('constraint', 'kept', 'kept_legacy', 'FOREIGN KEY ([legacy_id]) REFERENCES [legacy] ([id]) ON DELETE NO ACTION ON UPDATE NO ACTION'),
-            object('constraint', 't', '#', 'PRIMARY KEY CLUSTERED ([id] DESC)'),
-            object('constraint', 't', 't_name', 'UNIQUE NONCLUSTERED ([name]) IGNORE_DUP_KEY = ON'),
-            object(
-                'index',
-                't',
-                't_filtered',
-                'NONCLUSTERED INDEX ([name], [id] DESC) INCLUDE ([body], [code]) WHERE ([name] IS NOT NULL) ' +
-                'ALLOW_PAGE_LOCKS = OFF OPTIMIZE_FOR_SEQUENTIAL_KEY = ON DISABLED',
-            ),
-            object('index', 't', 't_cs', 'CLUSTERED COLUMNSTORE INDEX ([id], [name]) ORDER ([name]) ALLOW_ROW_LOCKS = OFF ALLOW_PAGE_LOCKS = OFF'),
-            object('view', null, 'names', 'CREATE VIEW names AS SELECT name FROM t WHERE name <> N\'a  b\';'),
-            object('trigger', 't', 't_touch', 'CREATE TRIGGER t_touch ON t AFTER INSERT AS SET NOCOUNT ON DISABLED INSERT FIRST'),
-            object('routine', null, 'clear', 'CREATE PROCEDURE clear AS DELETE FROM t ANSI_NULLS OFF QUOTED_IDENTIFIER OFF'),
-            object('routine', null, 'plus', 'CREATE FUNCTION plus(@x int) RETURNS int AS BEGIN RETURN @x + 1 END'),
-            object('sequence', null, 'counter', 'AS bigint START WITH 10 INCREMENT BY 5 MINVALUE 1 MAXVALUE 100 NO CYCLE CACHE 10'),
-            object('type', null, 'code', 'nvarchar(10) NOT NULL'),
-            object('type', null, 'amount', 'numeric(12, 4)'),
-            object('comment', 't', 'table', 'things'),
-            object('comment', 't', 'column.name', 'the name'),
-            object('comment', 't', 'index.t_filtered', 'by name'),
-            object('comment', null, 'routine.[plus].parameter.@x', 'the input'),
+            object('routine', null, 'legacy', 'CREATE PROCEDURE legacy AS SELECT 1'),
         ]);
     });
 
@@ -474,18 +555,7 @@ describe('database/schema/snapshot/mssql', () => {
     });
 
     it('refuses an alias type bound to a rule', async () => {
-        const snapshot = read({
-            types: [{
-                name: 'code',
-                type: 'int',
-                maxLength: 4,
-                precision: 10,
-                scale: 0,
-                nullable: true,
-                rule: 1234,
-                boundDefault: 0,
-            }],
-        });
+        const snapshot = read({ types: [aliasType('code', { rule: 1234 })] });
 
         await expect(snapshot).rejects.toThrow('the alias type code is bound to a rule or default object');
     });

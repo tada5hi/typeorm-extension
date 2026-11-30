@@ -58,6 +58,7 @@ const P = 'CREATE TABLE p (id int PRIMARY KEY, k int NOT NULL)';
 const EXT = ['CREATE SCHEMA ext', 'CREATE TABLE ext.p (id int PRIMARY KEY)'];
 const TEMPORAL = 'CREATE TABLE doc (id int PRIMARY KEY, s datetime2 GENERATED ALWAYS AS ROW START, ' +
     'e datetime2 GENERATED ALWAYS AS ROW END, PERIOD FOR SYSTEM_TIME (s, e))';
+const TRACKED = ['ALTER DATABASE CURRENT SET CHANGE_TRACKING = ON', 'CREATE TABLE t (a int PRIMARY KEY)'];
 const SYSTEM_NAMED = [
     'CREATE TABLE p (id int PRIMARY KEY, u int UNIQUE, d int DEFAULT 1 CHECK (d > 0), e int CHECK (e > 0), x int REFERENCES p (id))',
     'CREATE TABLE q (id int PRIMARY KEY, p_id int FOREIGN KEY REFERENCES p (id), CHECK (id > p_id))',
@@ -173,6 +174,30 @@ export const MSSQL_PROBES: SnapshotProbe[] = [
         `${TEMPORAL} WITH (SYSTEM_VERSIONING = ON (HISTORY_TABLE = dbo.doc_archive))`,
     ]),
     differ('hidden period column', [TEMPORAL.replace('ROW START', 'ROW START HIDDEN')], [TEMPORAL]),
+    // the server keeps the columns of a view which is not schema-bound as they were at its creation
+    differ('view columns: a column added after a SELECT * view', [T, 'CREATE VIEW v AS SELECT * FROM t', 'ALTER TABLE t ADD d int'], [
+        'CREATE TABLE t (a int NOT NULL, b int, c int, d int)',
+        'CREATE VIEW v AS SELECT * FROM t',
+    ]),
+    differ('view columns: a column type changed after the view', [T, 'CREATE VIEW v AS SELECT b FROM t', 'ALTER TABLE t ALTER COLUMN b bigint'], [
+        'CREATE TABLE t (a int NOT NULL, b bigint, c int)',
+        'CREATE VIEW v AS SELECT b FROM t',
+    ]),
+    {
+        name: 'temporal history named by the server, object ids shifted',
+        a: ['CREATE TABLE z (a int)', 'DROP TABLE z', `${TEMPORAL} WITH (SYSTEM_VERSIONING = ON)`],
+        b: [`${TEMPORAL} WITH (SYSTEM_VERSIONING = ON)`],
+        equal: true,
+    },
+    differ('temporal history named by the server or the user', [`${TEMPORAL} WITH (SYSTEM_VERSIONING = ON)`], [
+        `${TEMPORAL} WITH (SYSTEM_VERSIONING = ON (HISTORY_TABLE = dbo.MSSQL_TemporalHistoryFor_doc_x))`,
+    ]),
+    differ('ANSI_PADDING OFF', ['SET ANSI_PADDING OFF; CREATE TABLE t (a varchar(10)); SET ANSI_PADDING ON'], ['CREATE TABLE t (a varchar(10))']),
+    differ('change tracking', [...TRACKED, 'ALTER TABLE t ENABLE CHANGE_TRACKING'], TRACKED),
+    differ('change tracking of updated columns', [...TRACKED, 'ALTER TABLE t ENABLE CHANGE_TRACKING WITH (TRACK_COLUMNS_UPDATED = ON)'], [
+        ...TRACKED,
+        'ALTER TABLE t ENABLE CHANGE_TRACKING',
+    ]),
     differ('view body', [T, 'CREATE VIEW v AS SELECT a FROM t'], [T, 'CREATE VIEW v AS SELECT b AS a FROM t']),
     differ('trigger', [T, 'CREATE TRIGGER g ON t AFTER INSERT AS SET NOCOUNT ON'], [T]),
     differ('trigger body', [T, 'CREATE TRIGGER g ON t AFTER INSERT AS SET NOCOUNT ON'], [T, 'CREATE TRIGGER g ON t AFTER UPDATE AS SET NOCOUNT ON']),

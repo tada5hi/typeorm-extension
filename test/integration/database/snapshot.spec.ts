@@ -75,12 +75,16 @@ const MYSQL_SCOPE = mysqlScope(SCOPE);
 
 /**
  * A mssql database (a query runner keeps no session outside a transaction: the data source
- * connects to it), read in `schema` (`dbo` unless named, else created).
+ * connects to it), read in `schema` (`dbo` unless named, else created), with the server's
+ * default collation unless one is named.
  */
-function mssqlScope(schema?: string): ProbeScope {
+function mssqlScope(schema?: string, collation?: string): ProbeScope {
     return {
         drop: [`DROP DATABASE IF EXISTS ${SCOPE}`],
-        create: [`CREATE DATABASE ${SCOPE}`, ...(schema ? [`EXEC ${SCOPE}.sys.sp_executesql N'CREATE SCHEMA ${schema}'`] : [])],
+        create: [
+            `CREATE DATABASE ${SCOPE}${collation ? ` COLLATE ${collation}` : ''}`,
+            ...(schema ? [`EXEC ${SCOPE}.sys.sp_executesql N'CREATE SCHEMA ${schema}'`] : []),
+        ],
         options: { database: SCOPE, ...(schema ? { schema } : {}) },
         session: [],
     };
@@ -539,9 +543,15 @@ describe.runIf(supportsSchemaSnapshot(driver))(`src/database/schema/snapshot (${
                 mssqlComment('dbo', 'by n', ['TABLE', 'legacy'], ['INDEX', 'legacy_n_index']),
                 'CREATE TABLE kept (legacy_id int CONSTRAINT kept_legacy REFERENCES legacy (id))',
                 'CREATE PROCEDURE touch AS SELECT 1',
-            ], { ignoreTables: ['legacy'] });
+                // the history tables, named or not, go with their table
+                'CREATE TABLE legacy_doc (id int PRIMARY KEY, s datetime2 GENERATED ALWAYS AS ROW START, e datetime2 GENERATED ALWAYS AS ROW END, ' +
+                'PERIOD FOR SYSTEM_TIME (s, e)) WITH (SYSTEM_VERSIONING = ON (HISTORY_TABLE = dbo.legacy_doc_history))',
+                'CREATE TABLE gone (id int PRIMARY KEY, s datetime2 GENERATED ALWAYS AS ROW START, e datetime2 GENERATED ALWAYS AS ROW END, ' +
+                'PERIOD FOR SYSTEM_TIME (s, e)) WITH (SYSTEM_VERSIONING = ON)',
+            ], { ignoreTables: ['legacy', 'legacy_doc', 'gone'] });
+            const ignored = (name: string | null) => !!name && (name.startsWith('legacy') || name === 'gone' || name.includes('MSSQL_TemporalHistoryFor'));
 
-            expect(snapshot.objects.filter((object) => object.table === 'legacy' || (object.table === null && object.name.startsWith('legacy')))).toEqual([]);
+            expect(snapshot.objects.filter((object) => ignored(object.table) || (object.table === null && ignored(object.name)))).toEqual([]);
             expect(snapshot.objects).toContainEqual({
                 kind: 'constraint',
                 table: 'kept',
@@ -551,32 +561,81 @@ describe.runIf(supportsSchemaSnapshot(driver))(`src/database/schema/snapshot (${
             expect(snapshot.objects).toContainEqual(expect.objectContaining({ kind: 'routine', name: 'touch' }));
         });
 
+        it('compares the collation of every column, also across database default collations', async () => {
+            const a = await build(mssqlScope(undefined, 'Latin1_General_CS_AS'), ['CREATE TABLE t (a varchar(10))']);
+            const b = await build(mssqlScope(undefined, 'SQL_Latin1_General_CP1_CI_AS'), ['CREATE TABLE t (a varchar(10))']);
+
+            expect(compareSchemaSnapshots(a, b)).toEqual([{
+                kind: 'column',
+                table: 't',
+                name: 'a',
+                type: 'changed',
+                expected: 'varchar(10) COLLATE Latin1_General_CS_AS NULL',
+                actual: 'varchar(10) COLLATE SQL_Latin1_General_CP1_CI_AS NULL',
+            }]);
+        });
+
         it.each([
-            { name: 'table type', statements: ['CREATE TYPE rows AS TABLE (a int)'] },
-            { name: 'stand-alone default', statements: ['CREATE DEFAULT zero AS 0'] },
-            { name: 'rule', statements: ['CREATE RULE positive AS @v > 0'] },
-            { name: 'xml schema collection', statements: ['CREATE XML SCHEMA COLLECTION xs AS N\'<xsd:schema xmlns:xsd="http://www.w3.org/2001/XMLSchema"/>\''] },
+            {
+                name: 'table type',
+                message: 'table type rows',
+                statements: ['CREATE TYPE rows AS TABLE (a int)'],
+            },
+            {
+                name: 'stand-alone default',
+                message: 'default object zero',
+                statements: ['CREATE DEFAULT zero AS 0'],
+            },
+            {
+                name: 'rule',
+                message: 'rule positive',
+                statements: ['CREATE RULE positive AS @v > 0'],
+            },
+            {
+                name: 'xml schema collection',
+                message: 'xml schema collection xs',
+                statements: ['CREATE XML SCHEMA COLLECTION xs AS N\'<xsd:schema xmlns:xsd="http://www.w3.org/2001/XMLSchema"/>\''],
+            },
             {
                 name: 'partitioned table',
+                message: 'partitioned table t',
                 statements: [
                     'CREATE PARTITION FUNCTION pf (int) AS RANGE LEFT FOR VALUES (10)',
                     'CREATE PARTITION SCHEME ps AS PARTITION pf ALL TO ([PRIMARY])',
                     'CREATE TABLE t (a int) ON ps (a)',
                 ],
             },
-            { name: 'graph table', statements: ['CREATE TABLE n (a int) AS NODE'] },
+            {
+                name: 'graph table',
+                message: 'graph table n',
+                statements: ['CREATE TABLE n (a int) AS NODE'],
+            },
             {
                 name: 'spatial index',
+                message: 'spatial index t.s',
                 statements: [
                     'CREATE TABLE t (id int PRIMARY KEY, g geometry)',
                     'CREATE SPATIAL INDEX s ON t (g) WITH (BOUNDING_BOX = (0, 0, 10, 10))',
                 ],
             },
-            { name: 'xml index', statements: ['CREATE TABLE t (id int PRIMARY KEY, x xml)', 'CREATE PRIMARY XML INDEX x ON t (x)'] },
-            { name: 'encrypted module', statements: ['CREATE PROCEDURE secret WITH ENCRYPTION AS SELECT 1'] },
-            { name: 'ledger table', statements: ['CREATE TABLE t (a int) WITH (LEDGER = ON (APPEND_ONLY = ON))'] },
+            {
+                name: 'xml index',
+                message: 'xml index t.x',
+                statements: ['CREATE TABLE t (id int PRIMARY KEY, x xml)', 'CREATE PRIMARY XML INDEX x ON t (x)'],
+            },
+            {
+                name: 'encrypted module',
+                message: 'the text of secret is encrypted',
+                statements: ['CREATE PROCEDURE secret WITH ENCRYPTION AS SELECT 1'],
+            },
+            {
+                name: 'ledger table',
+                message: 'a ledger column',
+                statements: ['CREATE TABLE t (a int) WITH (LEDGER = ON (APPEND_ONLY = ON))'],
+            },
             {
                 name: 'column bound to a rule of another schema',
+                message: 'the column t.a is bound to a rule',
                 statements: [
                     'CREATE SCHEMA ext',
                     'CREATE TABLE t (a int)',
@@ -584,8 +643,11 @@ describe.runIf(supportsSchemaSnapshot(driver))(`src/database/schema/snapshot (${
                     'EXEC sp_bindrule \'ext.positive\', \'t.a\'',
                 ],
             },
-        ])('refuses a schema holding a $name', async ({ statements }) => {
-            await expect(build(MSSQL_SCOPE, statements)).rejects.toThrow(SchemaSnapshotError);
+        ])('refuses a schema holding a $name', async ({ message, statements }) => {
+            const read = build(MSSQL_SCOPE, statements);
+
+            await expect(read).rejects.toThrow(SchemaSnapshotError);
+            await expect(read).rejects.toThrow(message);
         });
     });
 });

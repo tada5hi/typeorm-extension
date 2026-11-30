@@ -39,11 +39,12 @@ const VERSION = 'SELECT CASE WHEN CAST(SERVERPROPERTY(\'EngineEdition\') AS int)
 /**
  * Objects of the kinds the reader does not read (`kind`, `name`): any object but a table, view,
  * module, constraint, sequence or synonym (a synonym is not compared), a stand-alone default,
- * memory-optimized, external, graph, file and partitioned tables, xml, spatial and hash
- * indexes, full-text indexes, numbered procedures, table and CLR types, xml schema collections.
+ * memory-optimized, external, graph, file and partitioned tables, indexes but rowstore and
+ * columnstore ones (xml, spatial, hash, ...), full-text indexes, numbered procedures, table and CLR types, xml schema collections.
  */
 const UNREAD = [
-    'SELECT LOWER(REPLACE(o.type_desc, \'_\', \' \')) AS [kind], o.name AS [name] FROM sys.objects o ' +
+    'SELECT CASE WHEN o.type = \'D\' THEN \'default object\' ELSE LOWER(REPLACE(o.type_desc, \'_\', \' \')) END AS [kind], ' +
+    'o.name AS [name] FROM sys.objects o ' +
     `WHERE ${own('o')} AND (o.type NOT IN ('U', 'V', 'P', 'FN', 'IF', 'TF', 'TR', 'PK', 'UQ', 'F', 'C', 'D', 'SO', 'SN') ` +
     'OR (o.type = \'D\' AND o.parent_object_id = 0))',
     'SELECT CASE WHEN t.is_memory_optimized = 1 THEN \'memory-optimized table\' WHEN t.is_external = 1 THEN \'external table\' ' +
@@ -52,7 +53,7 @@ const UNREAD = [
     'OR t.is_filetable = 1 OR EXISTS (SELECT 1 FROM sys.indexes i JOIN sys.partition_schemes p ON p.data_space_id = i.data_space_id ' +
     'WHERE i.object_id = t.object_id))',
     'SELECT LOWER(i.type_desc) + \' index\', o.name + \'.\' + i.name FROM sys.indexes i JOIN sys.objects o ON o.object_id = i.object_id ' +
-    `WHERE ${own('o')} AND i.type IN (3, 4, 7)`,
+    `WHERE ${own('o')} AND i.type NOT IN (0, 1, 2, 5, 6)`,
     `SELECT 'full-text index', o.name FROM sys.fulltext_indexes f JOIN sys.objects o ON o.object_id = f.object_id WHERE ${own('o')}`,
     'SELECT \'numbered procedure\', o.name + \';\' + CAST(n.procedure_number AS varchar(10)) FROM sys.numbered_procedures n ' +
     `JOIN sys.objects o ON o.object_id = n.object_id WHERE ${own('o')}`,
@@ -62,40 +63,45 @@ const UNREAD = [
 ].join(' UNION ALL ');
 
 /**
- * Tables with their system-time period, system versioning (history table and retention) and a
- * lock escalation other than the default.
+ * Tables with their system-time period, system versioning (the history table's schema when it
+ * is another, its name, whether the server named it after the table's object id, and the
+ * retention), change tracking and lock escalation.
  */
 const TABLES = 'SELECT t.name AS [name], t.temporal_type AS [temporal], t.lock_escalation_desc AS [lockEscalation], ' +
-    `${qualified('h.schema_id', 'h.name')} AS [history], t.history_retention_period AS [retention], ` +
+    `CASE WHEN h.schema_id <> ${SCHEMA} THEN SCHEMA_NAME(h.schema_id) END AS [historySchema], h.name AS [historyName], ` +
+    'CASE WHEN h.name = CONCAT(\'MSSQL_TemporalHistoryFor_\', t.object_id) THEN 1 ELSE 0 END AS [historyGenerated], ' +
+    'ct.is_track_columns_updated_on AS [changeTracking], t.history_retention_period AS [retention], ' +
     't.history_retention_period_unit_desc AS [retentionUnit], ' +
     '(SELECT QUOTENAME(s.name) + \', \' + QUOTENAME(e.name) FROM sys.periods p ' +
     'JOIN sys.columns s ON s.object_id = p.object_id AND s.column_id = p.start_column_id ' +
     'JOIN sys.columns e ON e.object_id = p.object_id AND e.column_id = p.end_column_id WHERE p.object_id = t.object_id) AS [period] ' +
-    `FROM sys.tables t LEFT JOIN sys.tables h ON h.object_id = t.history_table_id WHERE ${own('t')}`;
+    'FROM sys.tables t LEFT JOIN sys.tables h ON h.object_id = t.history_table_id ' +
+    `LEFT JOIN sys.change_tracking_tables ct ON ct.object_id = t.object_id WHERE ${own('t')}`;
 
 /**
- * The columns of the tables: the type (an alias type by its name, qualified when it is not in
- * the schema), a collation other than the database's, identity, computation, default
- * constraint, the column flags and what the reader refuses (encryption, a typed xml, a bound
- * rule or default).
+ * The columns of the tables and views (the server keeps a view's columns as they were when the
+ * view was created): the type (an alias type by its name, qualified when it is not in the
+ * schema), collation, identity, computation, default constraint, the column flags (a
+ * character or binary column created with `ANSI_PADDING OFF` too) and what the reader refuses
+ * (encryption, a typed xml, a bound rule or default).
  */
 const COLUMNS = 'SELECT o.name AS [table], c.name AS [name], ' +
     `CASE WHEN y.is_user_defined = 1 THEN ${qualified('y.schema_id', 'y.name')} ELSE y.name END AS [type], ` +
     'y.is_user_defined AS [alias], c.max_length AS [maxLength], c.precision AS [precision], c.scale AS [scale], ' +
-    'c.is_nullable AS [nullable], CASE WHEN c.collation_name <> CAST(DATABASEPROPERTYEX(DB_NAME(), \'Collation\') AS sysname) ' +
-    'THEN c.collation_name END AS [collation], CAST(i.seed_value AS nvarchar(64)) AS [seed], ' +
+    'c.is_nullable AS [nullable], c.collation_name AS [collation], CAST(i.seed_value AS nvarchar(64)) AS [seed], ' +
     'CAST(i.increment_value AS nvarchar(64)) AS [increment], i.is_not_for_replication AS [identityNotForReplication], ' +
     'k.definition AS [computed], k.is_persisted AS [persisted], c.is_sparse AS [sparse], c.is_column_set AS [columnSet], ' +
     'c.is_filestream AS [filestream], c.is_rowguidcol AS [rowguidcol], c.generated_always_type AS [generatedAlways], ' +
-    'c.is_hidden AS [hidden], m.masking_function AS [mask], d.definition AS [default], ' +
+    'c.is_hidden AS [hidden], m.masking_function AS [mask], d.definition AS [default], CASE WHEN c.is_ansi_padded = 0 ' +
+    'AND TYPE_NAME(c.system_type_id) IN (\'char\', \'varchar\', \'binary\', \'varbinary\') THEN 1 ELSE 0 END AS [unpadded], ' +
     'CASE WHEN d.is_system_named = 0 THEN QUOTENAME(d.name) END AS [defaultName], c.encryption_type AS [encryption], ' +
     'c.xml_collection_id AS [xmlCollection], c.rule_object_id AS [rule], ' +
     'CASE WHEN c.default_object_id <> 0 AND d.object_id IS NULL THEN 1 ELSE 0 END AS [boundDefault] ' +
-    'FROM sys.columns c JOIN sys.tables o ON o.object_id = c.object_id JOIN sys.types y ON y.user_type_id = c.user_type_id ' +
+    'FROM sys.columns c JOIN sys.objects o ON o.object_id = c.object_id JOIN sys.types y ON y.user_type_id = c.user_type_id ' +
     'LEFT JOIN sys.identity_columns i ON i.object_id = c.object_id AND i.column_id = c.column_id ' +
     'LEFT JOIN sys.computed_columns k ON k.object_id = c.object_id AND k.column_id = c.column_id ' +
     'LEFT JOIN sys.masked_columns m ON m.object_id = c.object_id AND m.column_id = c.column_id ' +
-    `LEFT JOIN sys.default_constraints d ON d.object_id = c.default_object_id WHERE ${own('o')}`;
+    `LEFT JOIN sys.default_constraints d ON d.object_id = c.default_object_id WHERE ${own('o')} AND o.type IN ('U', 'V')`;
 
 /**
  * The columns of foreign key `f` on its `parent` or `referenced` side, in order.
@@ -181,7 +187,8 @@ const SEQUENCES = 'SELECT s.name AS [name], CONCAT(\'AS \', CASE WHEN y.is_user_
  * Alias types, with their base type and what the reader refuses (a bound rule or default).
  */
 const TYPES = 'SELECT t.name AS [name], TYPE_NAME(t.system_type_id) AS [type], t.max_length AS [maxLength], ' +
-    't.precision AS [precision], t.scale AS [scale], t.is_nullable AS [nullable], t.rule_object_id AS [rule], ' +
+    't.precision AS [precision], t.scale AS [scale], t.is_nullable AS [nullable], t.collation_name AS [collation], ' +
+    't.rule_object_id AS [rule], ' +
     't.default_object_id AS [boundDefault] FROM sys.types t ' +
     `WHERE t.schema_id = ${SCHEMA} AND t.is_user_defined = 1 AND t.is_table_type = 0 AND t.is_assembly_type = 0`;
 

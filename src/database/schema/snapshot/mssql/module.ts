@@ -37,13 +37,28 @@ type ColumnRow = TypeRow & {
     xmlCollection: number,
     rule: number,
     boundDefault: number,
+    unpadded: number,
 };
 
 type AliasTypeRow = TypeRow & {
     name: string,
     nullable: boolean,
+    collation: string | null,
     rule: number,
     boundDefault: number,
+};
+
+type TableRow = {
+    name: string,
+    temporal: number,
+    lockEscalation: string,
+    historySchema: string | null,
+    historyName: string | null,
+    historyGenerated: number,
+    changeTracking: boolean | null,
+    retention: number | null,
+    retentionUnit: string | null,
+    period: string | null,
 };
 
 type IndexRow = {
@@ -100,6 +115,40 @@ function typeOf(row: TypeRow): string {
     }
 }
 
+function quote(name: string): string {
+    return `[${name.replaceAll(']', ']]')}]`;
+}
+
+/**
+ * The name standing in for a history table the server named after the object id of its table
+ * (`MSSQL_TemporalHistoryFor_<object id>`): `MSSQL_TemporalHistoryFor_<table name>`, so that
+ * the same DDL compares equal whatever ids the databases hand out.
+ */
+function historyNameOf(row: TableRow): string {
+    return row.historyGenerated ? `MSSQL_TemporalHistoryFor_${row.name}` : row.historyName as string;
+}
+
+/**
+ * A table: its system-time period, system versioning (history table and retention), change
+ * tracking and a lock escalation other than the default.
+ */
+function tableOf(row: TableRow): SchemaSnapshotObject {
+    const history = [row.historySchema, historyNameOf(row)].filter((part) => part !== null).map((part) => quote(part as string)).join('.');
+    const retention = row.retention === -1 ? 'INFINITE' : `${row.retention} ${row.retentionUnit}`;
+
+    return {
+        kind: 'table',
+        table: null,
+        name: row.name,
+        definition: join(
+            !!row.period && `PERIOD FOR SYSTEM_TIME (${row.period})`,
+            row.temporal === 2 && `SYSTEM_VERSIONING = ON (HISTORY_TABLE = ${history}, HISTORY_RETENTION_PERIOD = ${retention})`,
+            row.changeTracking !== null && `CHANGE_TRACKING = ON (TRACK_COLUMNS_UPDATED = ${row.changeTracking ? 'ON' : 'OFF'})`,
+            row.lockEscalation !== 'TABLE' && `LOCK_ESCALATION = ${row.lockEscalation}`,
+        ),
+    };
+}
+
 /**
  * Refuse what a column or alias type is bound to by `sp_bindrule` / `sp_bindefault`.
  */
@@ -132,6 +181,7 @@ function columnOf(row: ColumnRow): SchemaSnapshotObject {
             row.computed !== null && `AS ${row.computed}`,
             row.persisted && 'PERSISTED',
             row.collation && `COLLATE ${row.collation}`,
+            !!row.unpadded && 'ANSI_PADDING OFF',
             row.sparse && 'SPARSE',
             row.columnSet && 'COLUMN_SET FOR ALL_SPARSE_COLUMNS',
             row.filestream && 'FILESTREAM',
@@ -214,9 +264,9 @@ function moduleOf(row: Row): SchemaSnapshotObject {
  * Read the target schema of SQL Server (2017 or later) from its catalogue, which has no DDL
  * function for a table, so every definition is assembled from the `sys.*` views:
  *
- * - tables: system-time period, system versioning (history table, retention), lock escalation;
- *   a history table is a table of its own;
- * - columns (see `columnOf`), default constraints as part of their column;
+ * - tables (see `tableOf`); a history table is a table of its own, it goes with an excluded
+ *   table, and one the server named goes by a stand-in (see `historyNameOf`);
+ * - columns of tables and views (see `columnOf`), default constraints as part of their column;
  * - check constraints and foreign keys (columns in order, the target qualified when it is in
  *   another schema, actions, `NOT FOR REPLICATION`, trust, disabled);
  * - primary keys, unique constraints and indexes (see `indexOf`) of tables and views;
@@ -247,7 +297,18 @@ export const readMssqlSnapshot: SnapshotReader = async (context) => {
         throw SchemaSnapshotError.notReadable(unread[0].kind as string, `the schema holds objects the snapshot does not read: ${names}`);
     }
 
-    const kept = (table: unknown) => table === null || !isExcluded(context, table as string);
+    const tables = await query<TableRow>(statements.tables);
+    // the history table (in the schema) of an excluded table goes with it
+    const dropped = new Set(tables
+        .filter((row) => row.historyName !== null && row.historySchema === null && isExcluded(context, row.name))
+        .map((row) => row.historyName));
+    const kept = (table: unknown) => table === null || (!isExcluded(context, table as string) && !dropped.has(table as string));
+    // a history table the server named after an object id, and its index, go by their stand-in
+    const renames = new Map(tables.flatMap((row): [string, string][] => (row.historyGenerated ? [
+        [row.historyName as string, historyNameOf(row)],
+        [`ix_${row.historyName}`, `ix_${historyNameOf(row)}`],
+    ] : [])));
+    const rename = (name: string) => renames.get(name) ?? name;
     const objects: SchemaSnapshotObject[] = [];
     // rows read as they are; a constraint the server named has no name
     const add = (kind: SchemaSnapshotObjectKind, rows: Row[]) => {
@@ -263,22 +324,7 @@ export const readMssqlSnapshot: SnapshotReader = async (context) => {
         }
     };
 
-    for (const row of await query(statements.tables)) {
-        if (kept(row.name)) {
-            objects.push({
-                kind: 'table',
-                table: null,
-                name: row.name as string,
-                definition: join(
-                    !!row.period && `PERIOD FOR SYSTEM_TIME (${row.period})`,
-                    row.temporal === 2 && `SYSTEM_VERSIONING = ON (HISTORY_TABLE = ${row.history}, HISTORY_RETENTION_PERIOD = ` +
-                        `${row.retention === -1 ? 'INFINITE' : `${row.retention} ${row.retentionUnit}`})`,
-                    row.lockEscalation !== 'TABLE' && `LOCK_ESCALATION = ${row.lockEscalation}`,
-                ),
-            });
-        }
-    }
-
+    objects.push(...tables.filter((row) => kept(row.name)).map(tableOf));
     objects.push(...(await query<ColumnRow>(statements.columns)).filter((row) => kept(row.table)).map(columnOf));
 
     add('constraint', await query(statements.constraints));
@@ -297,11 +343,15 @@ export const readMssqlSnapshot: SnapshotReader = async (context) => {
             kind: 'type',
             table: null,
             name: row.name,
-            definition: join(typeOf(row), !row.nullable && 'NOT NULL'),
+            definition: join(typeOf(row), row.collation && `COLLATE ${row.collation}`, !row.nullable && 'NOT NULL'),
         });
     }
 
     add('comment', await query(statements.comments));
 
-    return objects;
+    return objects.map((object) => ({
+        ...object,
+        table: object.table === null ? null : rename(object.table),
+        name: rename(object.name),
+    }));
 };
