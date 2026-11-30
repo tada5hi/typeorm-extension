@@ -326,7 +326,8 @@ throws for:
 
 - postgres: an aggregate, window function, operator, operator class or family, statistics object, foreign table,
   text search object, conversion, shell or base type in the schema; an index which is not valid or not ready (a
-  failed `CREATE INDEX CONCURRENTLY`, an index on only a partitioned table); postgres before 12.
+  failed `CREATE INDEX CONCURRENTLY`, an index on only a partitioned table) of a table not in `ignoreTables`; postgres
+  before 12.
 - cockroachdb: a comment on another object kind than a table, column, index, constraint, type, schema or database
   (checked cluster-wide); a trigger whose name needs quotes (v24.3 can not show it); triggers of a table the user
   has no privilege on; a cluster lacking a catalogue table, column or function the reader needs (procedure

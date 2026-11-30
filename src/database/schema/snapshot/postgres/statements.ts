@@ -258,18 +258,16 @@ const UNREAD: [string, string, string, string, string][] = [
     ['base type', 'pg_type', 'typname', 'typnamespace', 'typtype = \'b\' AND NOT EXISTS (SELECT 1 FROM pg_type el WHERE el.typarray = o.oid)'],
 ];
 
-/**
- * An index which is not valid or not ready (a failed `CREATE INDEX CONCURRENTLY`, a partitioned
- * index missing a partition's): `pg_get_indexdef` prints it like a valid one.
- */
-const INVALID_INDEXES = 'SELECT \'invalid index\' AS "kind", i.relname::text AS "name" FROM pg_index x JOIN pg_class i ON i.oid = x.indexrelid ' +
-    `WHERE i.relnamespace = ${SCHEMA} AND ${own('pg_class', 'i.oid')} AND NOT (x.indisvalid AND x.indisready)`;
+const UNREAD_OBJECTS = UNREAD.map(([kind, catalog, name, namespace, condition]) => `SELECT '${kind}' AS "kind", ${name}::text AS "name" ` +
+    `FROM ${catalog} o WHERE ${namespace} = ${SCHEMA} AND ${own(catalog, 'o.oid')} AND ${condition}`).join(' UNION ALL ');
 
-const UNREAD_OBJECTS = [
-    ...UNREAD.map(([kind, catalog, name, namespace, condition]) => `SELECT '${kind}' AS "kind", ${name}::text AS "name" ` +
-        `FROM ${catalog} o WHERE ${namespace} = ${SCHEMA} AND ${own(catalog, 'o.oid')} AND ${condition}`),
-    INVALID_INDEXES,
-].join(' UNION ALL ');
+/**
+ * Indexes which are not valid or not ready (a failed `CREATE INDEX CONCURRENTLY`, an index on
+ * only a partitioned table), with their table: `pg_get_indexdef` prints one like a valid index.
+ */
+const INVALID_INDEXES = 'SELECT \'invalid index\' AS "kind", i.relname::text AS "name", c.relname AS "table" FROM pg_index x ' +
+    'JOIN pg_class i ON i.oid = x.indexrelid JOIN pg_class c ON c.oid = x.indrelid ' +
+    `WHERE i.relnamespace = ${SCHEMA} AND ${own('pg_class', 'i.oid')} AND NOT (x.indisvalid AND x.indisready)`;
 
 export const POSTGRES_VERSION_STATEMENT: SnapshotStatement = {
     query: 'SELECT current_setting(\'server_version_num\')::int AS "version"',
@@ -287,6 +285,7 @@ export function buildPostgresStatements(schema: string, version: number) {
 
     return {
         unread: bound(UNREAD_OBJECTS),
+        invalidIndexes: bound(INVALID_INDEXES),
         relations: bound(RELATIONS),
         columns: bound(COLUMNS),
         constraints: bound(CONSTRAINTS),

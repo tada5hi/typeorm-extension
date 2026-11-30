@@ -346,12 +346,21 @@ describe('database/schema/snapshot/postgres', () => {
         expect(query).toContain('typtype = \'b\' AND NOT EXISTS (SELECT 1 FROM pg_type el WHERE el.typarray = o.oid)');
     });
 
-    it('refuses an index which is not valid or not ready', async () => {
-        const { query } = buildPostgresStatements('app', 180001).unread;
+    it('refuses an index which is not valid or not ready, but not one of an excluded table', async () => {
+        const { query } = buildPostgresStatements('app', 180001).invalidIndexes;
+        const invalid = (table: string) => ({
+            kind: 'invalid index',
+            name: `${table}_a`,
+            table,
+        });
 
-        expect(query).toContain('SELECT \'invalid index\' AS "kind"');
         expect(query).toContain('NOT (x.indisvalid AND x.indisready)');
-        await expect(read({ unread: [{ kind: 'invalid index', name: 't_a' }] })).rejects.toThrow('invalid index t_a');
+        await expect(read({ invalidIndexes: [invalid('t')] })).rejects.toThrow('invalid index t_a');
+        // legacy is excluded, log_2026 a partition of it
+        await expect(read({
+            relations: [relation({ name: 'log_2026', ancestors: ['legacy'] })],
+            invalidIndexes: [invalid('legacy'), invalid('log_2026')],
+        })).resolves.toEqual([]);
     });
 
     it('reads the multirange type of a range on postgres 14 or later', () => {

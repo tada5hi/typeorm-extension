@@ -210,7 +210,7 @@ function typeOf(row: TypeRow): SchemaSnapshotObject {
  * sequence with its excluded owner. A schema holding an object of a kind not read (aggregate,
  * window function, operator, operator class or family, statistics object, foreign table, text
  * search object, conversion, shell or base type) is refused, as is one holding an index which
- * is not valid or not ready. The frame pins `search_path` to
+ * is not valid or not ready on a table which is not excluded. The frame pins `search_path` to
  * the schema while this runs and strips the own qualifier from every definition but a comment.
  */
 export const readPostgresSnapshot: SnapshotReader = async (context) => {
@@ -233,6 +233,10 @@ export const readPostgresSnapshot: SnapshotReader = async (context) => {
         .filter((row) => [row.name, ...row.ancestors].some((name) => context.isExcluded(name)))
         .map((row) => row.name));
     const kept = (table: string | null) => table === null || (!excluded.has(table) && !context.isExcluded(table));
+
+    // an invalid index of an excluded table goes with it
+    assertNothingUnread((await query(statements.invalidIndexes)).filter((row) => kept(row.table)));
+
     const objects: SchemaSnapshotObject[] = [];
     const add = (kind: SchemaSnapshotObject['kind'], rows: Row[]) => {
         for (const row of rows) {

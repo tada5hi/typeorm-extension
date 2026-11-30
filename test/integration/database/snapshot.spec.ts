@@ -392,6 +392,18 @@ describe.runIf(supportsSchemaSnapshot(driver))(`src/database/schema/snapshot (${
             await expect(read).rejects.toThrow(name);
         });
 
+        it('refuses an invalid index of a kept table, not of an ignored one', async () => {
+            const statements = [
+                'CREATE TABLE p (a int) PARTITION BY RANGE (a)',
+                'CREATE TABLE p1 PARTITION OF p FOR VALUES FROM (0) TO (10)',
+                // an index on only the partitioned table stays invalid
+                'CREATE INDEX p_a ON ONLY p (a)',
+            ];
+
+            expect((await build(POSTGRES_SCOPE, statements, { ignoreTables: ['p'] })).objects.filter((object) => object.table?.startsWith('p'))).toEqual([]);
+            await expect(build(POSTGRES_SCOPE, statements)).rejects.toThrow('invalid index p_a');
+        });
+
         it('leaves the session as it was', async () => {
             await admin(POSTGRES_SCOPE.drop, true);
             await admin(POSTGRES_SCOPE.create, false);
