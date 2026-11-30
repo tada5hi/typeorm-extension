@@ -332,6 +332,13 @@ describe('database/schema/snapshot/postgres', () => {
         await expect(reading).rejects.toThrow('operator class c, operator family c');
     });
 
+    it('checks for a user-defined base type, but not an automatic array type', () => {
+        const { query } = buildPostgresStatements('app').unread;
+
+        expect(query).toContain('SELECT \'base type\' AS "kind", typname::text AS "name" FROM pg_type o WHERE typnamespace = ');
+        expect(query).toContain('typtype = \'b\' AND NOT EXISTS (SELECT 1 FROM pg_type el WHERE el.typarray = o.oid)');
+    });
+
     it('refuses a server older than postgres 12', async () => {
         await expect(read({}, 110000)).rejects.toThrow(SchemaSnapshotError);
         await expect(read({}, 110000)).rejects.toThrow(/postgres 12/);

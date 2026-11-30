@@ -238,6 +238,8 @@ const UNREAD: [string, string, string, string, string][] = [
     ['text search template', 'pg_ts_template', 'tmplname', 'tmplnamespace', 'true'],
     ['conversion', 'pg_conversion', 'conname', 'connamespace', 'true'],
     ['shell type', 'pg_type', 'typname', 'typnamespace', 'NOT typisdefined'],
+    // not the array type postgres creates for every type
+    ['base type', 'pg_type', 'typname', 'typnamespace', 'typtype = \'b\' AND NOT EXISTS (SELECT 1 FROM pg_type el WHERE el.typarray = o.oid)'],
 ];
 
 const UNREAD_OBJECTS = UNREAD.map(([kind, catalog, name, namespace, condition]) => `SELECT '${kind}' AS "kind", ${name}::text AS "name" ` +
