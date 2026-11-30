@@ -298,7 +298,7 @@ describe.runIf(supportsSchemaSnapshot(driver))(`src/database/schema/snapshot (${
                 if (probe.equal) {
                     expect(differences).toEqual([]);
                 } else {
-                    expect(differences).not.toEqual([]);
+                    expect(differences.map((difference) => difference.kind)).toContain(probe.kind);
                 }
             // oracle's DBMS_METADATA takes seconds for a materialized view and its table
             }, 180_000);

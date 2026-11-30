@@ -1,3 +1,4 @@
+import type { SchemaSnapshotObjectKind } from '../../../../src';
 import type { SnapshotProbe } from './types';
 
 /**
@@ -31,17 +32,18 @@ export function oracleSchemaScript(qualifier = ''): string[] {
     ];
 }
 
-function differ(name: string, a: string[], b: string[]): SnapshotProbe {
+function differ(name: string, kind: SchemaSnapshotObjectKind, a: string[], b: string[]): SnapshotProbe {
     return {
         name,
         a,
         b,
         equal: false,
+        kind,
     };
 }
 
 function column(name: string, a: string, b: string): SnapshotProbe {
-    return differ(name, [`CREATE TABLE t (id NUMBER PRIMARY KEY, ${a})`], [`CREATE TABLE t (id NUMBER PRIMARY KEY, ${b})`]);
+    return differ(name, 'column', [`CREATE TABLE t (id NUMBER PRIMARY KEY, ${a})`], [`CREATE TABLE t (id NUMBER PRIMARY KEY, ${b})`]);
 }
 
 const T = 'CREATE TABLE t (a NUMBER, b NUMBER)';
@@ -130,8 +132,8 @@ export const ORACLE_PROBES: SnapshotProbe[] = [
         b: ODD,
         equal: true,
     },
-    differ('odd names: a dot in a table name is no column', ['CREATE TABLE "a.b" (c NUMBER)'], ['CREATE TABLE a ("b.c" NUMBER)']),
-    differ('odd names: case of a quoted name', ['CREATE TABLE "t" (a NUMBER)'], ['CREATE TABLE t (a NUMBER)']),
+    differ('odd names: a dot in a table name is no column', 'column', ['CREATE TABLE "a.b" (c NUMBER)'], ['CREATE TABLE a ("b.c" NUMBER)']),
+    differ('odd names: case of a quoted name', 'table', ['CREATE TABLE "t" (a NUMBER)'], ['CREATE TABLE t (a NUMBER)']),
     column('column type', 'a NUMBER', 'a VARCHAR2(10)'),
     column('column length', 'a VARCHAR2(10)', 'a VARCHAR2(20)'),
     column('column length semantics', 'a VARCHAR2(10 CHAR)', 'a VARCHAR2(10 BYTE)'),
@@ -177,89 +179,102 @@ export const ORACLE_PROBES: SnapshotProbe[] = [
     // a literal is no qualifier, also when it names the own user
     differ(
         'own user inside a literal after a comment',
+        'constraint',
         ['CREATE TABLE t (a VARCHAR2(20), CONSTRAINT t_a CHECK (a <> \'x\' /* it\'s */ OR a = \'SNAPSHOT_PROBE.Y\'))'],
         ['CREATE TABLE t (a VARCHAR2(20), CONSTRAINT t_a CHECK (a <> \'x\' /* it\'s */ OR a = \'Y\'))'],
     ),
     differ(
         'own user inside a q-quoted literal',
+        'constraint',
         ['CREATE TABLE t (a VARCHAR2(20), CONSTRAINT t_a CHECK (a <> q\'[it\'s SNAPSHOT_PROBE.Y]\'))'],
         ['CREATE TABLE t (a VARCHAR2(20), CONSTRAINT t_a CHECK (a <> q\'[it\'s Y]\'))'],
     ),
-    differ('check expression', ['CREATE TABLE t (a NUMBER, CONSTRAINT t_a CHECK (a > 0))'], ['CREATE TABLE t (a NUMBER, CONSTRAINT t_a CHECK (a > 1))']),
-    differ('check DISABLE', ['CREATE TABLE t (a NUMBER, CONSTRAINT t_a CHECK (a > 0) DISABLE)'], ['CREATE TABLE t (a NUMBER, CONSTRAINT t_a CHECK (a > 0))']),
-    differ('unnamed check expression', ['CREATE TABLE t (a NUMBER CHECK (a > 0))'], ['CREATE TABLE t (a NUMBER CHECK (a > 1))']),
-    differ('explicit IS NOT NULL check', ['CREATE TABLE t (a NUMBER, CHECK (a IS NOT NULL))'], ['CREATE TABLE t (a NUMBER NOT NULL)']),
+    differ('check expression', 'constraint', ['CREATE TABLE t (a NUMBER, CONSTRAINT t_a CHECK (a > 0))'], ['CREATE TABLE t (a NUMBER, CONSTRAINT t_a CHECK (a > 1))']),
+    differ('check DISABLE', 'constraint', ['CREATE TABLE t (a NUMBER, CONSTRAINT t_a CHECK (a > 0) DISABLE)'], ['CREATE TABLE t (a NUMBER, CONSTRAINT t_a CHECK (a > 0))']),
+    differ('unnamed check expression', 'constraint', ['CREATE TABLE t (a NUMBER CHECK (a > 0))'], ['CREATE TABLE t (a NUMBER CHECK (a > 1))']),
+    differ('explicit IS NOT NULL check', 'constraint', ['CREATE TABLE t (a NUMBER, CHECK (a IS NOT NULL))'], ['CREATE TABLE t (a NUMBER NOT NULL)']),
     differ(
         'unique via non-unique index',
+        'index',
         [T, 'CREATE INDEX t_u ON t (a)', 'ALTER TABLE t ADD CONSTRAINT t_u UNIQUE (a)'],
         [T, 'ALTER TABLE t ADD CONSTRAINT t_u UNIQUE (a)'],
     ),
     differ(
         'unique on another index',
+        'constraint',
         // the same indexes, only the one the constraint uses differs
         [T, 'CREATE INDEX t_i ON t (a, b)', 'CREATE INDEX t_j ON t (a)', 'ALTER TABLE t ADD CONSTRAINT t_u UNIQUE (a) USING INDEX t_i'],
         [T, 'CREATE INDEX t_i ON t (a, b)', 'CREATE INDEX t_j ON t (a)', 'ALTER TABLE t ADD CONSTRAINT t_u UNIQUE (a) USING INDEX t_j'],
     ),
-    differ('RELY', [T, 'ALTER TABLE t ADD CONSTRAINT t_u UNIQUE (a) RELY'], [T, 'ALTER TABLE t ADD CONSTRAINT t_u UNIQUE (a)']),
-    differ('check RELY', ['CREATE TABLE t (a NUMBER, CONSTRAINT t_a CHECK (a > 0) RELY)'], ['CREATE TABLE t (a NUMBER, CONSTRAINT t_a CHECK (a > 0))']),
-    differ('unnamed IS NOT NULL check vs none', ['CREATE TABLE t (a NUMBER, CHECK (a IS NOT NULL))'], ['CREATE TABLE t (a NUMBER)']),
-    differ('unique index vs unique constraint', [T, 'CREATE UNIQUE INDEX t_u ON t (a)'], [T, 'ALTER TABLE t ADD CONSTRAINT t_u UNIQUE (a)']),
+    differ('RELY', 'constraint', [T, 'ALTER TABLE t ADD CONSTRAINT t_u UNIQUE (a) RELY'], [T, 'ALTER TABLE t ADD CONSTRAINT t_u UNIQUE (a)']),
+    differ('check RELY', 'constraint', ['CREATE TABLE t (a NUMBER, CONSTRAINT t_a CHECK (a > 0) RELY)'], ['CREATE TABLE t (a NUMBER, CONSTRAINT t_a CHECK (a > 0))']),
+    differ('unnamed IS NOT NULL check vs none', 'constraint', ['CREATE TABLE t (a NUMBER, CHECK (a IS NOT NULL))'], ['CREATE TABLE t (a NUMBER)']),
+    differ('unique index vs unique constraint', 'constraint', [T, 'CREATE UNIQUE INDEX t_u ON t (a)'], [T, 'ALTER TABLE t ADD CONSTRAINT t_u UNIQUE (a)']),
     differ(
         'foreign key deferrable',
+        'constraint',
         [PARENT, 'CREATE TABLE t (r NUMBER, CONSTRAINT t_r FOREIGN KEY (r) REFERENCES p (id) DEFERRABLE INITIALLY DEFERRED)'],
         [PARENT, 'CREATE TABLE t (r NUMBER, CONSTRAINT t_r FOREIGN KEY (r) REFERENCES p (id))'],
     ),
     differ(
         'foreign key action',
+        'constraint',
         [PARENT, 'CREATE TABLE t (r NUMBER, CONSTRAINT t_r FOREIGN KEY (r) REFERENCES p (id) ON DELETE CASCADE)'],
         [PARENT, 'CREATE TABLE t (r NUMBER, CONSTRAINT t_r FOREIGN KEY (r) REFERENCES p (id))'],
     ),
     differ(
         'unnamed foreign key target column',
+        'constraint',
         ['CREATE TABLE p (id NUMBER PRIMARY KEY, k NUMBER UNIQUE)', 'CREATE TABLE t (r NUMBER REFERENCES p (id))'],
         ['CREATE TABLE p (id NUMBER PRIMARY KEY, k NUMBER UNIQUE)', 'CREATE TABLE t (r NUMBER REFERENCES p (k))'],
     ),
     differ(
         'unnamed foreign key target',
+        'constraint',
         [PARENT, 'CREATE TABLE q (id NUMBER PRIMARY KEY)', 'CREATE TABLE t (r NUMBER REFERENCES p (id))'],
         [PARENT, 'CREATE TABLE q (id NUMBER PRIMARY KEY)', 'CREATE TABLE t (r NUMBER REFERENCES q (id))'],
     ),
-    differ('function-based index', [T, 'CREATE INDEX t_a ON t (UPPER(a))'], [T, 'CREATE INDEX t_a ON t (LOWER(a))']),
-    differ('index direction', [T, 'CREATE INDEX t_a ON t (a DESC)'], [T, 'CREATE INDEX t_a ON t (a)']),
-    differ('bitmap index', [T, 'CREATE BITMAP INDEX t_a ON t (a)'], [T, 'CREATE INDEX t_a ON t (a)']),
-    differ('unique index', [T, 'CREATE UNIQUE INDEX t_a ON t (a)'], [T, 'CREATE INDEX t_a ON t (a)']),
-    differ('index-organized table', ['CREATE TABLE t (a NUMBER PRIMARY KEY) ORGANIZATION INDEX'], ['CREATE TABLE t (a NUMBER PRIMARY KEY)']),
-    differ('temporary table', ['CREATE GLOBAL TEMPORARY TABLE t (a NUMBER)'], ['CREATE TABLE t (a NUMBER)']),
+    differ('function-based index', 'index', [T, 'CREATE INDEX t_a ON t (UPPER(a))'], [T, 'CREATE INDEX t_a ON t (LOWER(a))']),
+    differ('index direction', 'index', [T, 'CREATE INDEX t_a ON t (a DESC)'], [T, 'CREATE INDEX t_a ON t (a)']),
+    differ('bitmap index', 'index', [T, 'CREATE BITMAP INDEX t_a ON t (a)'], [T, 'CREATE INDEX t_a ON t (a)']),
+    differ('unique index', 'index', [T, 'CREATE UNIQUE INDEX t_a ON t (a)'], [T, 'CREATE INDEX t_a ON t (a)']),
+    differ('index-organized table', 'table', ['CREATE TABLE t (a NUMBER PRIMARY KEY) ORGANIZATION INDEX'], ['CREATE TABLE t (a NUMBER PRIMARY KEY)']),
+    differ('temporary table', 'table', ['CREATE GLOBAL TEMPORARY TABLE t (a NUMBER)'], ['CREATE TABLE t (a NUMBER)']),
     differ(
         'partitioning',
+        'table',
         ['CREATE TABLE t (a NUMBER) PARTITION BY RANGE (a) (PARTITION p0 VALUES LESS THAN (10), PARTITION p1 VALUES LESS THAN (MAXVALUE))'],
         ['CREATE TABLE t (a NUMBER) PARTITION BY RANGE (a) (PARTITION p0 VALUES LESS THAN (20), PARTITION p1 VALUES LESS THAN (MAXVALUE))'],
     ),
-    differ('view body', ['CREATE VIEW v AS SELECT 1 AS a FROM dual'], ['CREATE VIEW v AS SELECT 2 AS a FROM dual']),
-    differ('view read only', [T, 'CREATE VIEW v AS SELECT a FROM t WITH READ ONLY'], [T, 'CREATE VIEW v AS SELECT a FROM t']),
+    differ('view body', 'view', ['CREATE VIEW v AS SELECT 1 AS a FROM dual'], ['CREATE VIEW v AS SELECT 2 AS a FROM dual']),
+    differ('view read only', 'view', [T, 'CREATE VIEW v AS SELECT a FROM t WITH READ ONLY'], [T, 'CREATE VIEW v AS SELECT a FROM t']),
     differ(
         'trigger timing',
+        'trigger',
         [T, 'CREATE TRIGGER t_a BEFORE INSERT ON t FOR EACH ROW BEGIN :NEW.a := 1; END;'],
         [T, 'CREATE TRIGGER t_a AFTER INSERT ON t FOR EACH ROW BEGIN NULL; END;'],
     ),
     differ(
         'trigger disabled',
+        'trigger',
         [T, 'CREATE TRIGGER t_a BEFORE INSERT ON t FOR EACH ROW DISABLE BEGIN :NEW.a := 1; END;'],
         [T, 'CREATE TRIGGER t_a BEFORE INSERT ON t FOR EACH ROW BEGIN :NEW.a := 1; END;'],
     ),
-    differ('function body', ['CREATE FUNCTION f RETURN NUMBER AS BEGIN RETURN 1; END;'], ['CREATE FUNCTION f RETURN NUMBER AS BEGIN RETURN 2; END;']),
-    differ('procedure body', ['CREATE PROCEDURE p AS BEGIN NULL; END;'], ['CREATE PROCEDURE p AS BEGIN RETURN; END;']),
+    differ('function body', 'routine', ['CREATE FUNCTION f RETURN NUMBER AS BEGIN RETURN 1; END;'], ['CREATE FUNCTION f RETURN NUMBER AS BEGIN RETURN 2; END;']),
+    differ('procedure body', 'routine', ['CREATE PROCEDURE p AS BEGIN NULL; END;'], ['CREATE PROCEDURE p AS BEGIN RETURN; END;']),
     differ(
         'package body',
+        'routine',
         ['CREATE PACKAGE k AS FUNCTION one RETURN NUMBER; END;', 'CREATE PACKAGE BODY k AS FUNCTION one RETURN NUMBER IS BEGIN RETURN 1; END; END;'],
         ['CREATE PACKAGE k AS FUNCTION one RETURN NUMBER; END;', 'CREATE PACKAGE BODY k AS FUNCTION one RETURN NUMBER IS BEGIN RETURN 2; END; END;'],
     ),
-    differ('package without body', ['CREATE PACKAGE k AS FUNCTION one RETURN NUMBER; END;'], ['CREATE PACKAGE k AS c CONSTANT NUMBER := 1; END;']),
-    differ('sequence increment', ['CREATE SEQUENCE s INCREMENT BY 2'], ['CREATE SEQUENCE s INCREMENT BY 1']),
-    differ('sequence cycle', ['CREATE SEQUENCE s MAXVALUE 10 NOCACHE CYCLE'], ['CREATE SEQUENCE s MAXVALUE 10 NOCACHE']),
-    differ('object type', ['CREATE TYPE pt AS OBJECT (x NUMBER)'], ['CREATE TYPE pt AS OBJECT (x NUMBER, y NUMBER)']),
+    differ('package without body', 'routine', ['CREATE PACKAGE k AS FUNCTION one RETURN NUMBER; END;'], ['CREATE PACKAGE k AS c CONSTANT NUMBER := 1; END;']),
+    differ('sequence increment', 'sequence', ['CREATE SEQUENCE s INCREMENT BY 2'], ['CREATE SEQUENCE s INCREMENT BY 1']),
+    differ('sequence cycle', 'sequence', ['CREATE SEQUENCE s MAXVALUE 10 NOCACHE CYCLE'], ['CREATE SEQUENCE s MAXVALUE 10 NOCACHE']),
+    differ('object type', 'type', ['CREATE TYPE pt AS OBJECT (x NUMBER)'], ['CREATE TYPE pt AS OBJECT (x NUMBER, y NUMBER)']),
     differ(
         'type body',
+        'type',
         [
             'CREATE TYPE pt AS OBJECT (x NUMBER, MEMBER FUNCTION f RETURN NUMBER)',
             'CREATE TYPE BODY pt AS MEMBER FUNCTION f RETURN NUMBER IS BEGIN RETURN 1; END; END;',
@@ -269,13 +284,14 @@ export const ORACLE_PROBES: SnapshotProbe[] = [
             'CREATE TYPE BODY pt AS MEMBER FUNCTION f RETURN NUMBER IS BEGIN RETURN 2; END; END;',
         ],
     ),
-    differ('table comment', [T, 'COMMENT ON TABLE t IS \'one\''], [T, 'COMMENT ON TABLE t IS \'two\'']),
-    differ('column comment', [T, 'COMMENT ON COLUMN t.a IS \'one\''], [T]),
-    differ('missing index', [T, 'CREATE INDEX t_a ON t (a)'], [T]),
-    differ('invisible index', [T, 'CREATE INDEX t_a ON t (a) INVISIBLE'], [T, 'CREATE INDEX t_a ON t (a)']),
-    differ('invisible unique index', [T, 'CREATE UNIQUE INDEX t_a ON t (a) INVISIBLE'], [T, 'CREATE UNIQUE INDEX t_a ON t (a)']),
+    differ('table comment', 'comment', [T, 'COMMENT ON TABLE t IS \'one\''], [T, 'COMMENT ON TABLE t IS \'two\'']),
+    differ('column comment', 'comment', [T, 'COMMENT ON COLUMN t.a IS \'one\''], [T]),
+    differ('missing index', 'index', [T, 'CREATE INDEX t_a ON t (a)'], [T]),
+    differ('invisible index', 'index', [T, 'CREATE INDEX t_a ON t (a) INVISIBLE'], [T, 'CREATE INDEX t_a ON t (a)']),
+    differ('invisible unique index', 'index', [T, 'CREATE UNIQUE INDEX t_a ON t (a) INVISIBLE'], [T, 'CREATE UNIQUE INDEX t_a ON t (a)']),
     differ(
         'invisible primary key index',
+        'index',
         ['CREATE TABLE t (a NUMBER, CONSTRAINT t_pk PRIMARY KEY (a) USING INDEX (CREATE UNIQUE INDEX t_pk ON t (a) INVISIBLE))'],
         ['CREATE TABLE t (a NUMBER, CONSTRAINT t_pk PRIMARY KEY (a) USING INDEX (CREATE UNIQUE INDEX t_pk ON t (a)))'],
     ),
@@ -288,10 +304,11 @@ export const ORACLE_PROBES: SnapshotProbe[] = [
     },
     differ(
         'foreign key to one of two partitioned tables',
+        'constraint',
         [...HASHED, 'CREATE TABLE c (x NUMBER, CONSTRAINT c_x FOREIGN KEY (x) REFERENCES h (a))'],
         [...HASHED, 'CREATE TABLE c (x NUMBER, CONSTRAINT c_x FOREIGN KEY (x) REFERENCES g (a))'],
     ),
-    differ('local partitioned index renamed', [...HASHED, 'CREATE INDEX hi ON h (a + 0) LOCAL'], [...HASHED, 'CREATE INDEX hj ON h (a + 0) LOCAL']),
+    differ('local partitioned index renamed', 'index', [...HASHED, 'CREATE INDEX hi ON h (a + 0) LOCAL'], [...HASHED, 'CREATE INDEX hj ON h (a + 0) LOCAL']),
     {
         // the columns of a view are stale until it is used again after its table changed
         name: 'view over a widened column',
@@ -299,8 +316,8 @@ export const ORACLE_PROBES: SnapshotProbe[] = [
         b: ['CREATE TABLE t (a VARCHAR2(20))', 'CREATE VIEW v AS SELECT a FROM t'],
         equal: true,
     },
-    differ('view column INTEGER vs NUMBER', ['CREATE VIEW v AS SELECT CAST(1 AS INTEGER) AS a FROM dual'], ['CREATE VIEW v AS SELECT CAST(1 AS NUMBER) AS a FROM dual']),
-    differ('trigger named like the recycle bin', [T, 'CREATE TRIGGER "BIN$x" BEFORE INSERT ON t FOR EACH ROW BEGIN :NEW.a := 1; END;'], [T]),
+    differ('view column INTEGER vs NUMBER', 'view', ['CREATE VIEW v AS SELECT CAST(1 AS INTEGER) AS a FROM dual'], ['CREATE VIEW v AS SELECT CAST(1 AS NUMBER) AS a FROM dual']),
+    differ('trigger named like the recycle bin', 'trigger', [T, 'CREATE TRIGGER "BIN$x" BEFORE INSERT ON t FOR EACH ROW BEGIN :NEW.a := 1; END;'], [T]),
     {
         name: 'recycle bin',
         a: [
@@ -323,16 +340,19 @@ export const ORACLE_PROBES: SnapshotProbe[] = [
     },
     differ(
         'materialized view query',
+        'view',
         ['CREATE TABLE p (id NUMBER PRIMARY KEY, k NUMBER)', 'CREATE MATERIALIZED VIEW m AS SELECT id, k FROM p WHERE k > 0'],
         ['CREATE TABLE p (id NUMBER PRIMARY KEY, k NUMBER)', 'CREATE MATERIALIZED VIEW m AS SELECT id, k FROM p WHERE k > 1'],
     ),
     differ(
         'materialized view index',
+        'index',
         [...MATERIALIZED, 'CREATE INDEX m_k2 ON m (id, k)'],
         MATERIALIZED,
     ),
     differ(
         'materialized view vs view',
+        'view',
         ['CREATE TABLE p (id NUMBER PRIMARY KEY, k NUMBER)', 'CREATE MATERIALIZED VIEW m AS SELECT id, k FROM p'],
         ['CREATE TABLE p (id NUMBER PRIMARY KEY, k NUMBER)', 'CREATE VIEW m AS SELECT id, k FROM p'],
     ),

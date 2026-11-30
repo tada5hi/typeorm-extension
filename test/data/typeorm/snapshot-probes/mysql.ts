@@ -1,3 +1,4 @@
+import type { SchemaSnapshotObjectKind } from '../../../../src';
 import type { SnapshotProbe } from './types';
 
 /**
@@ -22,17 +23,18 @@ export function mysqlSchemaScript(qualifier = ''): string[] {
     ];
 }
 
-function differ(name: string, a: string[], b: string[]): SnapshotProbe {
+function differ(name: string, kind: SchemaSnapshotObjectKind, a: string[], b: string[]): SnapshotProbe {
     return {
         name,
         a,
         b,
         equal: false,
+        kind,
     };
 }
 
 function column(name: string, a: string, b: string): SnapshotProbe {
-    return differ(name, [`CREATE TABLE t (id INT PRIMARY KEY, ${a})`], [`CREATE TABLE t (id INT PRIMARY KEY, ${b})`]);
+    return differ(name, 'column', [`CREATE TABLE t (id INT PRIMARY KEY, ${a})`], [`CREATE TABLE t (id INT PRIMARY KEY, ${b})`]);
 }
 
 const T = 'CREATE TABLE t (a INT)';
@@ -92,7 +94,7 @@ export const MYSQL_COMMON_PROBES: SnapshotProbe[] = [
         b: [GENERATED],
         equal: true,
     },
-    differ('odd names: a dot in a table name is no column', ['CREATE TABLE `a.b` (c INT)'], ['CREATE TABLE a (`b.c` INT)']),
+    differ('odd names: a dot in a table name is no column', 'column', ['CREATE TABLE `a.b` (c INT)'], ['CREATE TABLE a (`b.c` INT)']),
     column('column type', 'a INT', 'a BIGINT'),
     column('column length', 'a VARCHAR(10)', 'a VARCHAR(20)'),
     column('column unsigned', 'a INT UNSIGNED', 'a INT'),
@@ -107,27 +109,30 @@ export const MYSQL_COMMON_PROBES: SnapshotProbe[] = [
     column('column charset', 'a VARCHAR(5) CHARACTER SET latin1', 'a VARCHAR(5) CHARACTER SET utf8mb4'),
     column('column collation', 'a VARCHAR(5) COLLATE utf8mb4_bin', 'a VARCHAR(5) COLLATE utf8mb4_general_ci'),
     column('column comment', 'a INT COMMENT \'one\'', 'a INT COMMENT \'two\''),
-    differ('table comment', ['CREATE TABLE t (a INT) COMMENT \'one\''], ['CREATE TABLE t (a INT) COMMENT \'two\'']),
-    differ('engine', ['CREATE TABLE t (a INT) ENGINE=InnoDB'], ['CREATE TABLE t (a INT) ENGINE=MyISAM']),
-    differ('row format', ['CREATE TABLE t (a INT) ROW_FORMAT=DYNAMIC'], ['CREATE TABLE t (a INT) ROW_FORMAT=COMPACT']),
-    differ('table charset', ['CREATE TABLE t (a VARCHAR(5)) CHARACTER SET latin1'], ['CREATE TABLE t (a VARCHAR(5)) CHARACTER SET utf8mb4']),
+    differ('table comment', 'table', ['CREATE TABLE t (a INT) COMMENT \'one\''], ['CREATE TABLE t (a INT) COMMENT \'two\'']),
+    differ('engine', 'table', ['CREATE TABLE t (a INT) ENGINE=InnoDB'], ['CREATE TABLE t (a INT) ENGINE=MyISAM']),
+    differ('row format', 'table', ['CREATE TABLE t (a INT) ROW_FORMAT=DYNAMIC'], ['CREATE TABLE t (a INT) ROW_FORMAT=COMPACT']),
+    differ('table charset', 'table', ['CREATE TABLE t (a VARCHAR(5)) CHARACTER SET latin1'], ['CREATE TABLE t (a VARCHAR(5)) CHARACTER SET utf8mb4']),
     differ(
         'partitioning',
+        'table',
         ['CREATE TABLE t (a INT) PARTITION BY RANGE (a) (PARTITION p0 VALUES LESS THAN (10), PARTITION p1 VALUES LESS THAN MAXVALUE)'],
         ['CREATE TABLE t (a INT) PARTITION BY RANGE (a) (PARTITION p0 VALUES LESS THAN (20), PARTITION p1 VALUES LESS THAN MAXVALUE)'],
     ),
-    differ('primary key direction', ['CREATE TABLE t (a INT, PRIMARY KEY (a DESC))'], ['CREATE TABLE t (a INT, PRIMARY KEY (a))']),
+    differ('primary key direction', 'constraint', ['CREATE TABLE t (a INT, PRIMARY KEY (a DESC))'], ['CREATE TABLE t (a INT, PRIMARY KEY (a))']),
     differ(
         'primary key order',
+        'constraint',
         ['CREATE TABLE t (a INT, b INT, PRIMARY KEY (a, b))'],
         ['CREATE TABLE t (a INT, b INT, PRIMARY KEY (b, a))'],
     ),
-    differ('unique index', [T, 'CREATE UNIQUE INDEX t_a ON t (a)'], [T, 'CREATE INDEX t_a ON t (a)']),
-    differ('fulltext index', [TEXT, 'CREATE FULLTEXT INDEX t_h ON t (h)'], [TEXT]),
-    differ('spatial index', [TEXT, 'CREATE SPATIAL INDEX t_g ON t (g)'], [TEXT]),
-    differ('prefix index', [TEXT, 'CREATE INDEX t_a ON t (a(5))'], [TEXT, 'CREATE INDEX t_a ON t (a(6))']),
+    differ('unique index', 'index', [T, 'CREATE UNIQUE INDEX t_a ON t (a)'], [T, 'CREATE INDEX t_a ON t (a)']),
+    differ('fulltext index', 'index', [TEXT, 'CREATE FULLTEXT INDEX t_h ON t (h)'], [TEXT]),
+    differ('spatial index', 'index', [TEXT, 'CREATE SPATIAL INDEX t_g ON t (g)'], [TEXT]),
+    differ('prefix index', 'index', [TEXT, 'CREATE INDEX t_a ON t (a(5))'], [TEXT, 'CREATE INDEX t_a ON t (a(6))']),
     differ(
         'foreign key target in another database',
+        'constraint',
         [
             PARENT,
             'CREATE DATABASE snapshot_probe_ext',
@@ -138,31 +143,34 @@ export const MYSQL_COMMON_PROBES: SnapshotProbe[] = [
     ),
     differ(
         'foreign key action',
+        'constraint',
         [PARENT, 'CREATE TABLE t (r INT, CONSTRAINT t_r FOREIGN KEY (r) REFERENCES p (id) ON DELETE CASCADE)'],
         [PARENT, 'CREATE TABLE t (r INT, CONSTRAINT t_r FOREIGN KEY (r) REFERENCES p (id))'],
     ),
-    differ('check expression', ['CREATE TABLE t (a INT, CONSTRAINT t_a CHECK (a > 0))'], ['CREATE TABLE t (a INT, CONSTRAINT t_a CHECK (a > 1))']),
-    differ('unnamed check', ['CREATE TABLE t (a INT CHECK (a > 0))'], [T]),
+    differ('check expression', 'constraint', ['CREATE TABLE t (a INT, CONSTRAINT t_a CHECK (a > 0))'], ['CREATE TABLE t (a INT, CONSTRAINT t_a CHECK (a > 1))']),
     // a literal is no qualifier, also when it names the own database
     differ(
         'own database inside a literal',
+        'constraint',
         ['CREATE TABLE t (`it\'s` VARCHAR(20), CONSTRAINT t_a CHECK (`it\'s` <> \'snapshot_probe.x\'))'],
         ['CREATE TABLE t (`it\'s` VARCHAR(20), CONSTRAINT t_a CHECK (`it\'s` <> \'x\'))'],
     ),
-    differ('view body', ['CREATE VIEW v AS SELECT 1 AS a'], ['CREATE VIEW v AS SELECT 2 AS a']),
-    differ('view security', ['CREATE SQL SECURITY INVOKER VIEW v AS SELECT 1 AS a'], ['CREATE VIEW v AS SELECT 1 AS a']),
+    differ('view body', 'view', ['CREATE VIEW v AS SELECT 1 AS a'], ['CREATE VIEW v AS SELECT 2 AS a']),
+    differ('view security', 'view', ['CREATE SQL SECURITY INVOKER VIEW v AS SELECT 1 AS a'], ['CREATE VIEW v AS SELECT 1 AS a']),
     differ(
         'trigger timing',
+        'trigger',
         [T, 'CREATE TRIGGER t_a BEFORE INSERT ON t FOR EACH ROW SET @x = 1'],
         [T, 'CREATE TRIGGER t_a AFTER INSERT ON t FOR EACH ROW SET @x = 1'],
     ),
-    differ('trigger order', [T, ...TRIGGERS], [T, ...[...TRIGGERS].reverse()]),
-    differ('missing trigger', [T, TRIGGERS[0]], [T]),
-    differ('procedure body', ['CREATE PROCEDURE p() SELECT 1'], ['CREATE PROCEDURE p() SELECT 2']),
-    differ('function body', ['CREATE FUNCTION f() RETURNS INT DETERMINISTIC RETURN 1'], ['CREATE FUNCTION f() RETURNS INT DETERMINISTIC RETURN 2']),
-    differ('procedure vs function', ['CREATE PROCEDURE r() SELECT 1'], ['CREATE FUNCTION r() RETURNS INT DETERMINISTIC RETURN 1']),
+    differ('trigger order', 'trigger', [T, ...TRIGGERS], [T, ...[...TRIGGERS].reverse()]),
+    differ('missing trigger', 'trigger', [T, TRIGGERS[0]], [T]),
+    differ('procedure body', 'routine', ['CREATE PROCEDURE p() SELECT 1'], ['CREATE PROCEDURE p() SELECT 2']),
+    differ('function body', 'routine', ['CREATE FUNCTION f() RETURNS INT DETERMINISTIC RETURN 1'], ['CREATE FUNCTION f() RETURNS INT DETERMINISTIC RETURN 2']),
+    differ('procedure vs function', 'routine', ['CREATE PROCEDURE r() SELECT 1'], ['CREATE FUNCTION r() RETURNS INT DETERMINISTIC RETURN 1']),
     differ(
         'routine sql_mode',
+        'routine',
         [
             'SET SESSION sql_mode = \'PIPES_AS_CONCAT\'',
             'CREATE FUNCTION f() RETURNS TEXT DETERMINISTIC RETURN \'a\' || \'b\'',
@@ -180,12 +188,15 @@ export const MYSQL_PROBES: SnapshotProbe[] = [
         b: ['CREATE TABLE t (a INT, KEY t_a ((a + 3)))'],
         equal: true,
     },
-    differ('functional index', ['CREATE TABLE t (a VARCHAR(5), KEY t_a ((lower(a))))'], ['CREATE TABLE t (a VARCHAR(5), KEY t_a ((upper(a))))']),
-    differ('index visibility', [T, 'CREATE INDEX t_a ON t (a) INVISIBLE'], [T, 'CREATE INDEX t_a ON t (a)']),
+    differ('functional index', 'index', ['CREATE TABLE t (a VARCHAR(5), KEY t_a ((lower(a))))'], ['CREATE TABLE t (a VARCHAR(5), KEY t_a ((upper(a))))']),
+    differ('index visibility', 'index', [T, 'CREATE INDEX t_a ON t (a) INVISIBLE'], [T, 'CREATE INDEX t_a ON t (a)']),
     differ(
         'check NOT ENFORCED',
+        'constraint',
         ['CREATE TABLE t (a INT, CONSTRAINT t_a CHECK (a > 0) NOT ENFORCED)'],
         ['CREATE TABLE t (a INT, CONSTRAINT t_a CHECK (a > 0))'],
     ),
     column('spatial reference system', 'g POINT NOT NULL SRID 4326', 'g POINT NOT NULL SRID 0'),
+    // mariadb keeps an unnamed check with its column (see its own probes), mysql names it
+    differ('unnamed check', 'constraint', ['CREATE TABLE t (a INT CHECK (a > 0))'], [T]),
 ];
