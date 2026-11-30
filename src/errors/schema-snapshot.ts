@@ -82,6 +82,14 @@ export class SchemaSnapshotError extends TypeormExtensionError {
         );
     }
 
+    static enumNotReadable(table: string, column: string, columnType: string) {
+        return new SchemaSnapshotError(
+            [],
+            `The labels of the column ${column} of the table ${table} can not be read for sure from: ${columnType}. ` +
+            'List the table in ignoreTables to snapshot the other tables.',
+        );
+    }
+
     static queryRunnerInUse() {
         return new SchemaSnapshotError(
             [],

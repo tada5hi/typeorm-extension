@@ -9,7 +9,12 @@ import {
     it,
     vi,
 } from 'vitest';
-import { DriverError, SchemaSnapshotError, getSchemaSnapshot } from '../../../../../src';
+import {
+    DriverError,
+    SchemaSnapshotError,
+    compareSchemaSnapshots,
+    getSchemaSnapshot,
+} from '../../../../../src';
 import { CreateWidget1700000000001 } from '../../../../data/typeorm/migration-baseline/legacy/create-widget';
 
 const directory = path.join(import.meta.dirname, '..', '..', '..', '..', '..', 'writable', 'schema-snapshot');
@@ -123,6 +128,24 @@ describe('database/schema/snapshot', () => {
             isNullable: false,
         });
         expect(team.uniques.some((unique) => unique.columns.join() === 'name')).toBe(true);
+    });
+
+    it('keeps the enum labels in declaration order', async () => {
+        const read = async (labels: string) => {
+            const database = databaseFile();
+
+            await exec(database, [`CREATE TABLE "t" ("a" varchar CHECK( "a" IN (${labels}) ))`]);
+
+            return getSchemaSnapshot(optionsOf(database));
+        };
+
+        const expected = await read('\'low\',\'high\'');
+
+        expect(expected.tables[0].columns[0].enum).toEqual(['low', 'high']);
+        expect(compareSchemaSnapshots(expected, await read('\'low\',\'high\''))).toEqual([]);
+        expect(compareSchemaSnapshots(expected, await read('\'high\',\'low\''))).toEqual([
+            expect.objectContaining({ path: 'tables.t.columns.a.enum', kind: 'changed' }),
+        ]);
     });
 
     it('sorts key columns where no native key reader exists', async () => {

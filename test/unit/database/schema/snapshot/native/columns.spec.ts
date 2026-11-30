@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
     buildColumnStatement,
     normalizeColumnRows,
+    readColumnTypeLabels,
     readNativeColumns,
     readOnUpdateClauses,
 } from '../../../../../../src/database/schema/snapshot/native/columns';
@@ -185,6 +186,43 @@ describe('database/schema/snapshot/native/columns', () => {
 
     it('matches the cockroachdb shard column name literally', () => {
         expect(buildColumnStatement('cockroachdb')?.sql).toContain('LIKE \'crdb!_internal!_%!_shard!_%\' ESCAPE \'!\'');
+    });
+
+    it('reads mysql enum and set labels in declaration order', () => {
+        expect(readColumnTypeLabels('t', 'a', 'enum(\'low\',\'high\')')).toEqual(['low', 'high']);
+        expect(readColumnTypeLabels('t', 'a', 'enum(\'high\',\'low\')')).toEqual(['high', 'low']);
+        expect(readColumnTypeLabels('t', 'a', 'enum(\'it\'\'s\',\'x,y\',\'b\\\\c\',\'p"q\',\'\')'))
+            .toEqual(['it\'s', 'x,y', 'b\\c', 'p"q', '']);
+        expect(readColumnTypeLabels('t', 's', 'set(\'z\',\'a\')')).toEqual(['z', 'a']);
+
+        for (const unreadable of ['enum(\'a\',b)', 'enum(\'a\'', 'varchar(10)', 'enum(\'a\' \'b\')']) {
+            expect(() => readColumnTypeLabels('t', 'a', unreadable)).toThrow(SchemaSnapshotError);
+        }
+    });
+
+    it('keeps the enum labels in row order and reads none for another column', () => {
+        const columns = normalizeColumnRows('postgres', [
+            {
+                table: 't',
+                column: 'a',
+                labels: ['low', 'high'],
+            },
+            {
+                table: 't',
+                column: 'b',
+                labels: [],
+            },
+        ]).get('t');
+
+        expect(columns?.get('a')?.enum).toEqual(['low', 'high']);
+        expect(columns?.get('b')?.enum).toBeNull();
+        expect(normalizeColumnRows('mysql', [{
+            table: 't',
+            column: 'a',
+            labels: 'enum(\'b\',\'a\')',
+        }]).get('t')?.get('a')?.enum)
+            .toEqual(['b', 'a']);
+        expect(normalizeColumnRows('mssql', [{ table: 't', column: 'a' }]).get('t')?.get('a')).not.toHaveProperty('enum');
     });
 
     it('lists every better-sqlite3 column and marks a generated one', async () => {

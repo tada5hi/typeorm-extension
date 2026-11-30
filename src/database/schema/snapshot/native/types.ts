@@ -29,6 +29,11 @@ export type NativeColumn = {
      */
     options: string | null,
     /**
+     * The labels of an enum (or mysql set) column in declaration order, null for another
+     * column; undefined where the reader does not read them (mssql, oracle, better-sqlite3).
+     */
+    enum?: string[] | null,
+    /**
      * The cockroachdb `ON UPDATE` expression; undefined elsewhere.
      */
     onUpdate?: string | null,

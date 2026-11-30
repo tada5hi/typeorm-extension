@@ -16,6 +16,11 @@ type ColumnRow = {
     defaultOnNull?: number | string | boolean | null,
     options?: string | null,
     /**
+     * The enum labels in declaration order (postgres, cockroachdb), or the mysql / mariadb
+     * `column_type` of an enum or set column.
+     */
+    labels?: string[] | string | null,
+    /**
      * A column the server adds on its own (cockroachdb `rowid`, a hash shard column), or a
      * hidden column of an sqlite virtual table: not part of the schema.
      */
@@ -66,8 +71,13 @@ export function buildColumnStatement(
                         // the underscores escaped: a bare one matches any character
                         'OR (a.attname LIKE \'crdb!_internal!_%!_shard!_%\' ESCAPE \'!\' AND a.attgenerated <> \'\')) THEN 1 ELSE 0 END AS "system"' :
                         'NULL AS "options", 0 AS "system"',
+                    // the labels of the enum (array: element) type in declaration order; typeorm's cockroachdb
+                    // reader splits them at '|'
+                    ', ARRAY(SELECT e.enumlabel::text FROM pg_catalog.pg_enum e WHERE e.enumtypid = ' +
+                    'CASE WHEN ty.typcategory = \'A\' THEN ty.typelem ELSE ty.oid END ORDER BY e.enumsortorder) AS "labels"',
                     'FROM pg_catalog.pg_attribute a',
                     'JOIN pg_catalog.pg_class t ON t.oid = a.attrelid',
+                    'JOIN pg_catalog.pg_type ty ON ty.oid = a.atttypid',
                     'JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace',
                     'LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum',
                     cockroach ?
@@ -87,7 +97,8 @@ export function buildColumnStatement(
                     'SELECT table_name AS `table`, column_name AS `column`,',
                     'CASE WHEN extra LIKE \'%STORED GENERATED%\' OR extra LIKE \'%VIRTUAL GENERATED%\' THEN generation_expression END AS `expression`,',
                     'CASE WHEN extra LIKE \'%STORED GENERATED%\' THEN \'STORED\' WHEN extra LIKE \'%VIRTUAL GENERATED%\' THEN \'VIRTUAL\' END AS `generated`,',
-                    'CASE WHEN extra LIKE \'%INVISIBLE%\' THEN \'INVISIBLE\' END AS `options`',
+                    'CASE WHEN extra LIKE \'%INVISIBLE%\' THEN \'INVISIBLE\' END AS `options`,',
+                    'CASE WHEN data_type IN (\'enum\', \'set\') THEN column_type END AS `labels`',
                     'FROM information_schema.columns',
                     'WHERE table_schema = DATABASE()',
                 ].join(' '),
@@ -145,6 +156,57 @@ export function buildColumnStatement(
 }
 
 /**
+ * Whether the reader of the driver reads the enum labels. typeorm keeps the declaration order,
+ * but splits cockroachdb labels at '|' and mysql ones at ','.
+ */
+export function readsColumnLabels(type: DataSourceOptions['type']): boolean {
+    return type === 'postgres' || type === 'cockroachdb' || type === 'mysql' || type === 'mariadb';
+}
+
+/**
+ * The labels of a mysql or mariadb `enum('a','it''s','b\\c')` / `set(...)` column type in
+ * declaration order: a doubled quote and a backslash escape are undone.
+ *
+ * @throws SchemaSnapshotError when the column type does not read as such a list
+ */
+export function readColumnTypeLabels(table: string, column: string, columnType: string): string[] {
+    const match = /^(?:enum|set)\((.*)\)$/is.exec(columnType.trim());
+    const labels: string[] = [];
+    let rest = match?.[1];
+
+    while (rest !== undefined) {
+        const literal = /^'((?:[^'\\]|''|\\.)*)'/s.exec(rest);
+
+        if (!literal) {
+            break;
+        }
+
+        labels.push(literal[1].replace(/''|\\(.)/gs, (all, escaped) => escaped ?? '\''));
+        rest = rest.slice(literal[0].length);
+
+        if (rest === '') {
+            return labels;
+        }
+
+        if (!rest.startsWith(',')) {
+            break;
+        }
+
+        rest = rest.slice(1);
+    }
+
+    throw SchemaSnapshotError.enumNotReadable(table, column, columnType);
+}
+
+function readLabels(table: string, column: string, labels: ColumnRow['labels']): string[] | null {
+    if (typeof labels === 'string') {
+        return readColumnTypeLabels(table, column, labels);
+    }
+
+    return labels && labels.length > 0 ? [...labels] : null;
+}
+
+/**
  * Fold column rows per table and column; a column the server adds on its own is marked `system`.
  * An expression is trimmed (oracle pads it), an oracle `DEFAULT ON NULL` identity reads
  * `BY DEFAULT ON NULL`, and the identity is kept only where it is read.
@@ -178,6 +240,7 @@ export function normalizeColumnRows(
         const rowIdentity = row.identity && onNull ? `${row.identity} ON NULL` : row.identity ?? null;
 
         columns.set(row.column, {
+            ...readsColumnLabels(type) ? { enum: readLabels(row.table, row.column, row.labels) } : {},
             expression: generated && typeof row.expression === 'string' ? row.expression.trim() : null,
             generatedType: generated,
             ...(identity ? { identity: rowIdentity } : {}),

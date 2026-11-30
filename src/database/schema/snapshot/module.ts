@@ -91,7 +91,8 @@ function toColumn(column: TableColumn): SchemaSnapshotColumn {
         charset: column.charset ?? null,
         collation: column.collation ?? null,
         isUnsigned: !!column.unsigned,
-        enum: column.enum ? [...column.enum].sort() : null,
+        // declaration order: postgres compares and sorts by it, a mysql enum stores its ordinal
+        enum: column.enum ? [...column.enum] : null,
         enumName: column.enumName ?? null,
         isArray: !!column.isArray,
         generatedIdentity: column.generatedIdentity ?? null,
@@ -145,6 +146,7 @@ function withNativeColumn(column: SchemaSnapshotColumn, native: NativeColumn): S
         generatedType: native.generatedType,
         ...(native.identity !== undefined ? { generatedIdentity: native.identity } : {}),
         ...(native.onUpdate !== undefined ? { onUpdate: native.onUpdate } : {}),
+        ...(native.enum !== undefined ? { enum: native.enum } : {}),
         default: native.defaultOnNull && column.default !== null ? `ON NULL ${column.default}` : column.default,
         options: native.options,
     };
