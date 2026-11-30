@@ -389,15 +389,21 @@ describe('database/schema/snapshot/sqlite', () => {
     });
 
     it('reads a virtual table as a whole', async () => {
-        const value = await snapshot(['CREATE VIRTUAL TABLE v USING fts5(a, b)']);
+        const value = await snapshot(['CREATE VIRTUAL TABLE v USING fts5(a, b)', 'CREATE VIRTUAL TABLE w USING fts4(a)']);
 
-        // the module and its arguments, not a column list: fts5 and fts4 over (a, b) differ
-        expect(value.objects.filter((object) => object.table === 'v' || (object.table === null && object.name === 'v'))).toEqual([
+        // the module and its arguments, not a column list; the shadow tables (v_data, w_content, ...) are left out
+        expect(value.objects).toEqual([
             {
                 kind: 'table',
                 table: null,
                 name: 'v',
                 definition: 'CREATE VIRTUAL TABLE v USING fts5(a, b)',
+            },
+            {
+                kind: 'table',
+                table: null,
+                name: 'w',
+                definition: 'CREATE VIRTUAL TABLE w USING fts4(a)',
             },
         ]);
     });
