@@ -125,12 +125,13 @@ const ROUTINES = 'SELECT p.proname || \'(\' || pg_get_function_identity_argument
     `WHERE p.pronamespace = ${SCHEMA} AND p.prokind IN ('f', 'p') AND ${own('pg_proc', 'p.oid')}`;
 
 /**
- * `select` from the table and column owning a serial sequence `c` (always in its schema).
+ * `select` from the table and column owning a serial sequence `c` (always in its schema), or
+ * with `identity` an identity column's sequence too.
  */
-function sequenceOwner(select: string): string {
+function sequenceOwner(select: string, identity = false): string {
     return `(SELECT ${select} FROM pg_depend d JOIN pg_class r ON r.oid = d.refobjid ` +
         'JOIN pg_attribute a ON a.attrelid = r.oid AND a.attnum = d.refobjsubid WHERE d.classid = \'pg_class\'::regclass ' +
-        'AND d.objid = c.oid AND d.refclassid = \'pg_class\'::regclass AND d.deptype = \'a\')';
+        `AND d.objid = c.oid AND d.refclassid = 'pg_class'::regclass AND d.deptype IN ('a'${identity ? ', \'i\'' : ''}))`;
 }
 
 /**
@@ -143,26 +144,32 @@ const SEQUENCES = 'SELECT c.relname AS "name", concat_ws(\' \', CASE WHEN c.relp
     '(SELECT 1 FROM pg_depend i WHERE i.classid = \'pg_class\'::regclass AND i.objid = c.oid AND i.deptype = \'i\')';
 
 /**
- * Enum (labels in their order), domain, composite (not a table's row type) and range types.
+ * Enum (labels in their order), domain, composite (not a table's row type) and range types; the
+ * multirange type (postgres 14 or later) of a range is part of the range's definition, as
+ * postgres creates and drops it with the range.
  */
-const TYPES = 'SELECT t.typname AS "name", t.typtype AS "type", ' +
-    '(SELECT string_agg(quote_literal(l.enumlabel), \', \' ORDER BY l.enumsortorder) FROM pg_enum l WHERE l.enumtypid = t.oid) AS "labels", ' +
-    'format_type(t.typbasetype, t.typtypmod) AS "base", ' +
-    `${collation('t.typcollation', '(SELECT b.typcollation FROM pg_type b WHERE b.oid = t.typbasetype)')} AS "collation", ` +
-    't.typnotnull AS "notNull", pg_get_expr(t.typdefaultbin, 0) AS "default", ' +
-    '(SELECT string_agg(\'CONSTRAINT \' || quote_ident(k.conname) || \' \' || pg_get_constraintdef(k.oid), \' \' ORDER BY k.conname) ' +
-    'FROM pg_constraint k WHERE k.contypid = t.oid AND k.contype = \'c\') AS "checks", ' +
-    '(SELECT string_agg(concat_ws(\' \', quote_ident(a.attname), format_type(a.atttypid, a.atttypmod), ' +
-    `'COLLATE ' || ${collation('a.attcollation', 'at.typcollation')}), ', ' ORDER BY a.attnum) ` +
-    'FROM pg_attribute a JOIN pg_type at ON at.oid = a.atttypid WHERE a.attrelid = t.typrelid AND a.attnum > 0 AND NOT a.attisdropped) AS "attributes", ' +
-    '(SELECT concat_ws(\', \', \'SUBTYPE = \' || format_type(r.rngsubtype, NULL), ' +
-    '\'SUBTYPE_OPCLASS = \' || (SELECT quote_ident(n.nspname) || \'.\' || quote_ident(o.opcname) FROM pg_opclass o ' +
-    'JOIN pg_namespace n ON n.oid = o.opcnamespace WHERE o.oid = r.rngsubopc), ' +
-    `'COLLATION = ' || ${collation('r.rngcollation', '(SELECT s.typcollation FROM pg_type s WHERE s.oid = r.rngsubtype)')}, ` +
-    '\'CANONICAL = \' || NULLIF(r.rngcanonical::oid, 0)::regproc::text, \'SUBTYPE_DIFF = \' || NULLIF(r.rngsubdiff::oid, 0)::regproc::text) ' +
-    'FROM pg_range r WHERE r.rngtypid = t.oid) AS "range" ' +
-    `FROM pg_type t WHERE t.typnamespace = ${SCHEMA} AND ${own('pg_type', 't.oid')} AND (t.typtype IN ('e', 'd', 'r') ` +
-    'OR (t.typtype = \'c\' AND EXISTS (SELECT 1 FROM pg_class r WHERE r.oid = t.typrelid AND r.relkind = \'c\')))';
+function types(version: number): string {
+    const multirange = version >= 140000 ? ', \'MULTIRANGE_TYPE_NAME = \' || format_type(r.rngmultitypid, NULL)' : '';
+
+    return 'SELECT t.typname AS "name", t.typtype AS "type", ' +
+        '(SELECT string_agg(quote_literal(l.enumlabel), \', \' ORDER BY l.enumsortorder) FROM pg_enum l WHERE l.enumtypid = t.oid) AS "labels", ' +
+        'format_type(t.typbasetype, t.typtypmod) AS "base", ' +
+        `${collation('t.typcollation', '(SELECT b.typcollation FROM pg_type b WHERE b.oid = t.typbasetype)')} AS "collation", ` +
+        't.typnotnull AS "notNull", pg_get_expr(t.typdefaultbin, 0) AS "default", ' +
+        '(SELECT string_agg(\'CONSTRAINT \' || quote_ident(k.conname) || \' \' || pg_get_constraintdef(k.oid), \' \' ORDER BY k.conname) ' +
+        'FROM pg_constraint k WHERE k.contypid = t.oid AND k.contype = \'c\') AS "checks", ' +
+        '(SELECT string_agg(concat_ws(\' \', quote_ident(a.attname), format_type(a.atttypid, a.atttypmod), ' +
+        `'COLLATE ' || ${collation('a.attcollation', 'at.typcollation')}), ', ' ORDER BY a.attnum) ` +
+        'FROM pg_attribute a JOIN pg_type at ON at.oid = a.atttypid WHERE a.attrelid = t.typrelid AND a.attnum > 0 AND NOT a.attisdropped) AS "attributes", ' +
+        '(SELECT concat_ws(\', \', \'SUBTYPE = \' || format_type(r.rngsubtype, NULL), ' +
+        '\'SUBTYPE_OPCLASS = \' || (SELECT quote_ident(n.nspname) || \'.\' || quote_ident(o.opcname) FROM pg_opclass o ' +
+        'JOIN pg_namespace n ON n.oid = o.opcnamespace WHERE o.oid = r.rngsubopc), ' +
+        `'COLLATION = ' || ${collation('r.rngcollation', '(SELECT s.typcollation FROM pg_type s WHERE s.oid = r.rngsubtype)')}, ` +
+        '\'CANONICAL = \' || NULLIF(r.rngcanonical::oid, 0)::regproc::text, \'SUBTYPE_DIFF = \' || NULLIF(r.rngsubdiff::oid, 0)::regproc::text' +
+        `${multirange}) FROM pg_range r WHERE r.rngtypid = t.oid) AS "range" ` +
+        `FROM pg_type t WHERE t.typnamespace = ${SCHEMA} AND ${own('pg_type', 't.oid')} AND (t.typtype IN ('e', 'd', 'r') ` +
+        'OR (t.typtype = \'c\' AND EXISTS (SELECT 1 FROM pg_class r WHERE r.oid = t.typrelid AND r.relkind = \'c\')))';
+}
 
 /**
  * Collations with every property the catalogue has (they vary by version), but the version of
@@ -188,7 +195,7 @@ function commented(catalog: string, table: string, name: string, from: string, w
 const COMMENTS = [
     commented(
         'pg_class',
-        `CASE WHEN c.relkind = 'S' THEN ${sequenceOwner('r.relname')} WHEN c.relkind = 'c' THEN NULL WHEN c.relkind IN ('i', 'I') THEN ` +
+        `CASE WHEN c.relkind = 'S' THEN ${sequenceOwner('r.relname', true)} WHEN c.relkind = 'c' THEN NULL WHEN c.relkind IN ('i', 'I') THEN ` +
         '(SELECT t.relname FROM pg_index x JOIN pg_class t ON t.oid = x.indrelid WHERE x.indexrelid = c.oid) ELSE c.relname END',
         'CASE WHEN c.relkind = \'c\' THEN \'type.\' || quote_ident(c.relname) || \'.column.\' || a.attname ' +
         'WHEN d.objsubid > 0 THEN \'column.\' || a.attname WHEN c.relkind = \'S\' THEN \'sequence.\' || c.relname ' +
@@ -251,19 +258,34 @@ const UNREAD: [string, string, string, string, string][] = [
     ['base type', 'pg_type', 'typname', 'typnamespace', 'typtype = \'b\' AND NOT EXISTS (SELECT 1 FROM pg_type el WHERE el.typarray = o.oid)'],
 ];
 
-const UNREAD_OBJECTS = UNREAD.map(([kind, catalog, name, namespace, condition]) => `SELECT '${kind}' AS "kind", ${name}::text AS "name" ` +
-    `FROM ${catalog} o WHERE ${namespace} = ${SCHEMA} AND ${own(catalog, 'o.oid')} AND ${condition}`).join(' UNION ALL ');
+/**
+ * An index which is not valid or not ready (a failed `CREATE INDEX CONCURRENTLY`, a partitioned
+ * index missing a partition's): `pg_get_indexdef` prints it like a valid one.
+ */
+const INVALID_INDEXES = 'SELECT \'invalid index\' AS "kind", i.relname::text AS "name" FROM pg_index x JOIN pg_class i ON i.oid = x.indexrelid ' +
+    `WHERE i.relnamespace = ${SCHEMA} AND ${own('pg_class', 'i.oid')} AND NOT (x.indisvalid AND x.indisready)`;
+
+const UNREAD_OBJECTS = [
+    ...UNREAD.map(([kind, catalog, name, namespace, condition]) => `SELECT '${kind}' AS "kind", ${name}::text AS "name" ` +
+        `FROM ${catalog} o WHERE ${namespace} = ${SCHEMA} AND ${own(catalog, 'o.oid')} AND ${condition}`),
+    INVALID_INDEXES,
+].join(' UNION ALL ');
+
+export const POSTGRES_VERSION_STATEMENT: SnapshotStatement = {
+    query: 'SELECT current_setting(\'server_version_num\')::int AS "version"',
+    parameters: [],
+};
 
 /**
- * The catalogue statements of the postgres reader, each bound to the target schema (but the
- * server version and the extensions, which belong to the database).
+ * The catalogue statements of the postgres reader for a server of `version`
+ * (`server_version_num`), each bound to the target schema (but the extensions, which belong to
+ * the database).
  */
-export function buildPostgresStatements(schema: string) {
+export function buildPostgresStatements(schema: string, version: number) {
     const bound = (query: string): SnapshotStatement => ({ query, parameters: [schema] });
     const unbound = (query: string): SnapshotStatement => ({ query, parameters: [] });
 
     return {
-        version: unbound('SELECT current_setting(\'server_version_num\')::int AS "version"'),
         unread: bound(UNREAD_OBJECTS),
         relations: bound(RELATIONS),
         columns: bound(COLUMNS),
@@ -274,7 +296,7 @@ export function buildPostgresStatements(schema: string) {
         policies: bound(POLICIES),
         routines: bound(ROUTINES),
         sequences: bound(SEQUENCES),
-        types: bound(TYPES),
+        types: bound(types(version)),
         collations: bound(COLLATIONS),
         extensions: unbound(EXTENSIONS),
         comments: bound(COMMENTS),

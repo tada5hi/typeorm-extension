@@ -290,6 +290,13 @@ export const POSTGRES_PROBES: SnapshotProbe[] = [
         ['CREATE TYPE r AS RANGE (SUBTYPE = float8, SUBTYPE_DIFF = float8mi)'],
         ['CREATE TYPE r AS RANGE (SUBTYPE = float8)'],
     ),
+    // the multirange type is created with its range
+    differ(
+        'range multirange type name',
+        'type',
+        ['CREATE TYPE r AS RANGE (SUBTYPE = int4, MULTIRANGE_TYPE_NAME = m1)'],
+        ['CREATE TYPE r AS RANGE (SUBTYPE = int4, MULTIRANGE_TYPE_NAME = m2)'],
+    ),
     differ(
         'comment on a domain constraint',
         'comment',
@@ -340,4 +347,13 @@ export const POSTGRES_UNREAD_OBJECTS: { name: string, statements: string[] }[] =
     { name: 'text search template', statements: ['CREATE TEXT SEARCH TEMPLATE t (LEXIZE = dsimple_lexize)'] },
     { name: 'conversion', statements: ['CREATE CONVERSION c FOR \'LATIN1\' TO \'UTF8\' FROM iso8859_1_to_utf8'] },
     { name: 'shell type', statements: ['CREATE TYPE shell'] },
+    // an index on only the partitioned table stays invalid until each partition's is attached
+    {
+        name: 'invalid index',
+        statements: [
+            'CREATE TABLE p (a int) PARTITION BY RANGE (a)',
+            'CREATE TABLE p1 PARTITION OF p FOR VALUES FROM (0) TO (10)',
+            'CREATE INDEX p_a ON ONLY p (a)',
+        ],
+    },
 ];

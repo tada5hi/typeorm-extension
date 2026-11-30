@@ -2,7 +2,7 @@ import type { QueryRunner } from 'typeorm';
 import { describe, expect, it } from 'vitest';
 import { SchemaSnapshotError } from '../../../../../src';
 import { readPostgresSnapshot } from '../../../../../src/database/schema/snapshot/postgres/module';
-import { buildPostgresStatements } from '../../../../../src/database/schema/snapshot/postgres/statements';
+import { POSTGRES_VERSION_STATEMENT, buildPostgresStatements } from '../../../../../src/database/schema/snapshot/postgres/statements';
 import { READERS } from '../../../../../src/database/schema/snapshot/readers';
 
 type PostgresStatements = ReturnType<typeof buildPostgresStatements>;
@@ -17,11 +17,15 @@ const SEQUENCE = 'AS bigint INCREMENT BY 1 MINVALUE 1 MAXVALUE 92233720368547758
  * statement it does not know or one bound to another schema.
  */
 function createQueryRunner(rows: Rows, version = 180001): QueryRunner {
-    const statements = buildPostgresStatements('app');
+    const statements = buildPostgresStatements('app', version);
 
     return {
         connection: { options: { type: 'postgres' } },
         async query(query: string, parameters: unknown[] = []) {
+            if (query === POSTGRES_VERSION_STATEMENT.query) {
+                return [{ version }];
+            }
+
             const key = (Object.keys(statements) as (keyof PostgresStatements)[])
                 .find((name) => statements[name].query === query);
 
@@ -31,7 +35,7 @@ function createQueryRunner(rows: Rows, version = 180001): QueryRunner {
 
             expect(parameters).toEqual(statements[key].parameters);
 
-            return key === 'version' ? [{ version }] : rows[key] ?? [];
+            return rows[key] ?? [];
         },
     } as unknown as QueryRunner;
 }
@@ -128,12 +132,14 @@ describe('database/schema/snapshot/postgres', () => {
     });
 
     it('binds the schema to every statement of the schema', () => {
-        const statements = buildPostgresStatements('a"b');
+        const statements = buildPostgresStatements('a"b', 180001);
 
         for (const [name, statement] of Object.entries(statements)) {
             expect(statement.query).not.toContain('a"b');
-            expect(statement.parameters).toEqual(name === 'version' || name === 'extensions' ? [] : ['a"b']);
+            expect(statement.parameters).toEqual(name === 'extensions' ? [] : ['a"b']);
         }
+
+        expect(POSTGRES_VERSION_STATEMENT.parameters).toEqual([]);
     });
 
     it('snapshots an empty schema', async () => {
@@ -334,10 +340,32 @@ describe('database/schema/snapshot/postgres', () => {
     });
 
     it('checks for a user-defined base type, but not an automatic array type', () => {
-        const { query } = buildPostgresStatements('app').unread;
+        const { query } = buildPostgresStatements('app', 180001).unread;
 
         expect(query).toContain('SELECT \'base type\' AS "kind", typname::text AS "name" FROM pg_type o WHERE typnamespace = ');
         expect(query).toContain('typtype = \'b\' AND NOT EXISTS (SELECT 1 FROM pg_type el WHERE el.typarray = o.oid)');
+    });
+
+    it('refuses an index which is not valid or not ready', async () => {
+        const { query } = buildPostgresStatements('app', 180001).unread;
+
+        expect(query).toContain('SELECT \'invalid index\' AS "kind"');
+        expect(query).toContain('NOT (x.indisvalid AND x.indisready)');
+        await expect(read({ unread: [{ kind: 'invalid index', name: 't_a' }] })).rejects.toThrow('invalid index t_a');
+    });
+
+    it('reads the multirange type of a range on postgres 14 or later', () => {
+        expect(buildPostgresStatements('app', 140000).types.query).toContain('\'MULTIRANGE_TYPE_NAME = \' || format_type(r.rngmultitypid, NULL)');
+        // postgres 13 has neither multiranges nor the column
+        expect(buildPostgresStatements('app', 130000).types.query).not.toContain('rngmultitypid');
+    });
+
+    it('owns the comment of a serial or identity sequence by its table', () => {
+        const { query } = buildPostgresStatements('app', 180001).comments;
+
+        expect(query).toContain('d.deptype IN (\'a\', \'i\')');
+        // a sequence definition goes with the owner of a serial only: an identity's is its column's
+        expect(buildPostgresStatements('app', 180001).sequences.query).toContain('d.deptype IN (\'a\'))');
     });
 
     it('refuses a server older than postgres 12', async () => {

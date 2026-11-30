@@ -1,7 +1,7 @@
 import { SchemaSnapshotError } from '../../../../errors/schema-snapshot';
 import { assertNothingUnread, joinParts } from '../normalize';
 import type { SchemaSnapshotObject, SnapshotReader, SnapshotStatement } from '../types';
-import { buildPostgresStatements } from './statements';
+import { POSTGRES_VERSION_STATEMENT, buildPostgresStatements } from './statements';
 
 type Row = Record<string, string | null>;
 
@@ -142,7 +142,8 @@ function columnOf(row: ColumnRow): SchemaSnapshotObject {
 /**
  * An enum with its labels in order, a domain with base type, collation, default, `NOT NULL` and
  * checks, a composite type with its attributes (and their collations) in order, a range type
- * with its subtype, operator class, collation, canonical and difference functions.
+ * with its subtype, operator class, collation, canonical and difference functions and its
+ * multirange type (postgres 14 or later).
  */
 function typeOf(row: TypeRow): SchemaSnapshotObject {
     let definition: string;
@@ -196,8 +197,8 @@ function typeOf(row: TypeRow): SchemaSnapshotObject {
  * - enum, domain, composite and range types (see `typeOf`);
  * - collations, with every property but their version;
  * - extensions, by name only, of the whole database (but plpgsql);
- * - comments: `table` is the table or view the commented object is or belongs to (a serial
- *   sequence: its owner; null for another sequence, a routine, type or collation), `name` is
+ * - comments: `table` is the table or view the commented object is or belongs to (a serial or
+ *   identity sequence: its owner; null for another sequence, a routine, type or collation), `name` is
  *   `table` or `view` for the relation itself, else the kind and the name of what is commented:
  *   `column.<name>`, `index.<name>`, `constraint.<name>`, `trigger.<name>`, `rule.<name>`,
  *   `policy.<name>`, `sequence.<name>`, `routine.<name(arguments)>`, `type.<name>`,
@@ -208,19 +209,21 @@ function typeOf(row: TypeRow): SchemaSnapshotObject {
  * Objects an extension owns are left out. A partition goes with an excluded ancestor, a serial
  * sequence with its excluded owner. A schema holding an object of a kind not read (aggregate,
  * window function, operator, operator class or family, statistics object, foreign table, text
- * search object, conversion, shell or base type) is refused. The frame pins `search_path` to
+ * search object, conversion, shell or base type) is refused, as is one holding an index which
+ * is not valid or not ready. The frame pins `search_path` to
  * the schema while this runs and strips the own qualifier from every definition but a comment.
  */
 export const readPostgresSnapshot: SnapshotReader = async (context) => {
-    const statements = buildPostgresStatements(context.schema);
     const query = async <T = Row>(statement: SnapshotStatement) => await context.queryRunner
         .query(statement.query, statement.parameters) as T[];
 
-    const [{ version }] = await query<{ version: number }>(statements.version);
+    const [{ version }] = await query<{ version: number }>(POSTGRES_VERSION_STATEMENT);
 
     if (version < 120000) {
         throw SchemaSnapshotError.notReadable('column', `postgres ${version} has no generated columns (pg_attribute.attgenerated): postgres 12 or later is needed`);
     }
+
+    const statements = buildPostgresStatements(context.schema, version);
 
     assertNothingUnread(await query(statements.unread));
 

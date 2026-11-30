@@ -362,16 +362,20 @@ describe.runIf(supportsSchemaSnapshot(driver))(`src/database/schema/snapshot (${
                 'COMMENT ON TABLE legacy IS \'old\'',
                 'COMMENT ON COLUMN legacy.n IS \'n\'',
                 'COMMENT ON SEQUENCE legacy_id_seq IS \'ids\'',
+                'CREATE TABLE legacy_ident (id int GENERATED ALWAYS AS IDENTITY)',
+                'COMMENT ON SEQUENCE legacy_ident_id_seq IS \'identity ids\'',
                 'CREATE TABLE kept (legacy_id int CONSTRAINT kept_legacy REFERENCES legacy (id))',
                 'CREATE TABLE history (at date NOT NULL CONSTRAINT history_at CHECK (at > \'2000-01-01\')) PARTITION BY RANGE (at)',
                 'CREATE TABLE history_2026 PARTITION OF history FOR VALUES FROM (\'2026-01-01\') TO (\'2027-01-01\') PARTITION BY RANGE (at)',
                 'CREATE TABLE history_2026_h1 PARTITION OF history_2026 FOR VALUES FROM (\'2026-01-01\') TO (\'2026-07-01\')',
                 'CREATE INDEX history_at_index ON history (at)',
                 'COMMENT ON TABLE history_2026 IS \'this year\'',
-            ], { ignoreTables: ['legacy', 'history'] });
+            ], { ignoreTables: ['legacy', 'legacy_ident', 'history'] });
             const ignored = (name: string | null) => !!name && (name.startsWith('legacy') || name.startsWith('history'));
 
             expect(snapshot.objects.filter((object) => ignored(object.table) || (object.table === null && ignored(object.name)))).toEqual([]);
+            // the comment on an identity sequence goes with the sequence's table
+            expect(snapshot.objects.filter((object) => object.kind === 'comment' && /ids/.test(object.definition))).toEqual([]);
             expect(snapshot.objects).toContainEqual({
                 kind: 'constraint',
                 table: 'kept',
