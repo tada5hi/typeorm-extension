@@ -99,6 +99,12 @@ describe('database/schema/snapshot/tokens', () => {
         expect(tokenizeSnapshotExpression('a /* b', 'oracle')).toBeUndefined();
     });
 
+    it('refuses an executable mariadb comment, which mysql ignores', () => {
+        expect(tokenizeSnapshotExpression('a /*M!100301 b */', 'mariadb')).toBeUndefined();
+        expect(tokenizeSnapshotExpression('a /*!100301 b */', 'mariadb')).toBeUndefined();
+        expect(texts('a /*M!100301 b */', 'mysql')).toEqual(['word:a', 'other: ', 'comment:/*M!100301 b */']);
+    });
+
     it('decodes a quoted name', () => {
         expect(decodeSnapshotName({ kind: 'identifier', text: '[a]]b]' })).toBe('a]b');
         expect(decodeSnapshotName({ kind: 'identifier', text: '"a""b"' })).toBe('a"b');

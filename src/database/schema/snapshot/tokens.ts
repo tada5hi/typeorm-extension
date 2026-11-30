@@ -63,7 +63,7 @@ function scanDollar(text: string, start: number): number | undefined {
 
 /**
  * The index after a comment starting at `start`, -1 for one which can not be read for sure (an
- * unterminated block, a mysql `/*!` executable comment), or undefined when none starts there.
+ * unterminated block, a mysql or mariadb `/*!` or mariadb `/*M!` executable comment), or undefined when none starts there.
  * A line comment (`--`; mysql and mariadb: `--` and a space or control character, or `#`) runs to the end of the
  * line, its line break included. A block comment nests on postgres, cockroachdb and mssql.
  */
@@ -81,7 +81,8 @@ function scanComment(text: string, start: number, type: DataSourceOptions['type'
         return undefined;
     }
 
-    if (mysql && text[start + 2] === '!') {
+    // executed by the server: `/*!`, and on mariadb `/*M!` (mysql ignores the latter)
+    if ((mysql && text[start + 2] === '!') || (type === 'mariadb' && text.startsWith('M!', start + 2))) {
         return -1;
     }
 
@@ -109,7 +110,7 @@ function scanComment(text: string, start: number, type: DataSourceOptions['type'
  * Split a catalogue expression of the dialect into tokens, or undefined when its quoting can not
  * be told apart for sure: an oracle q-quote (`q'[...]'`), a national literal (`N'...'`), an
  * unterminated quote or comment, a mysql `/*!`
- * executable comment, or a backtick outside mysql, mariadb and better-sqlite3. A comment is a
+ * or mariadb `/*M!` executable comment, or a backtick outside mysql, mariadb and better-sqlite3. A comment is a
  * token of its own, kept as written. On mysql and mariadb (their default sql mode) a double
  * quote opens a string literal and a backslash escapes the next character of one. A caller then
  * leaves the text untouched: misreading a literal could change what it compares.

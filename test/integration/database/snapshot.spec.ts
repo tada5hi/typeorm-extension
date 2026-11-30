@@ -15,6 +15,7 @@ import {
 } from '../../data/typeorm/integration';
 import { SNAPSHOT_PROBES } from '../../data/typeorm/snapshot-probes';
 import { COCKROACHDB_UNREAD_TRIGGERS, cockroachSchemaScript } from '../../data/typeorm/snapshot-probes/cockroachdb';
+import { mysqlSchemaScript } from '../../data/typeorm/snapshot-probes/mysql';
 import { POSTGRES_UNREAD_OBJECTS, postgresSchemaScript } from '../../data/typeorm/snapshot-probes/postgres';
 
 const driver = useIntegrationDriver();
@@ -59,12 +60,17 @@ function cockroachScope(schema: string): ProbeScope {
 
 const COCKROACH_SCOPE = cockroachScope(SCOPE);
 
-const MYSQL_SCOPE: ProbeScope = {
-    drop: [`DROP DATABASE IF EXISTS ${SCOPE}`],
-    create: [`CREATE DATABASE ${SCOPE}`],
-    options: {},
-    session: [`USE ${SCOPE}`],
-};
+function mysqlScope(database: string): ProbeScope {
+    return {
+        // a probe references a table in another database
+        drop: [`DROP DATABASE IF EXISTS ${database}`, `DROP DATABASE IF EXISTS ${database}_ext`],
+        create: [`CREATE DATABASE ${database}`],
+        options: {},
+        session: [`USE ${database}`],
+    };
+}
+
+const MYSQL_SCOPE = mysqlScope(SCOPE);
 
 const SCOPES: Record<Exclude<IntegrationDriver, 'mongodb'>, ProbeScope> = {
     postgres: POSTGRES_SCOPE,
@@ -402,6 +408,72 @@ describe.runIf(supportsSchemaSnapshot(driver))(`src/database/schema/snapshot (${
                     await dataSource.destroy();
                 }
             }
+        });
+    });
+
+    describe.runIf(driver === 'mysql' || driver === 'mariadb')('mysql and mariadb', () => {
+        const other = mysqlScope(`${SCOPE}_b`);
+
+        afterAll(async () => {
+            await admin([...MYSQL_SCOPE.drop, ...other.drop], true);
+        });
+
+        it('snapshots an empty schema', async () => {
+            expect(await build(MYSQL_SCOPE, [])).toEqual({ objects: [] });
+        });
+
+        // a database is the schema of mysql and mariadb
+        it('identical DDL in two databases', async () => {
+            const a = await build(MYSQL_SCOPE, mysqlSchemaScript(`${SCOPE}.`));
+            const b = await build(other, mysqlSchemaScript(`${SCOPE}_b.`));
+
+            expect(compareSchemaSnapshots(a, b)).toEqual([]);
+            expect([...new Set(a.objects.map((object) => object.kind))].sort()).toEqual([
+                'column',
+                'constraint',
+                'index',
+                'routine',
+                'table',
+                'trigger',
+                'view',
+            ]);
+            // no qualifier of the own database is left, neither in a body nor in a definition
+            expect(a.objects.filter((object) => object.definition.includes(SCOPE))).toEqual([]);
+        });
+
+        it('ignoreTables drops dependents', async () => {
+            const snapshot = await build(MYSQL_SCOPE, [
+                'CREATE TABLE legacy (id INT AUTO_INCREMENT PRIMARY KEY, n INT COMMENT \'n\', CONSTRAINT legacy_n CHECK (n > 0), ' +
+                'KEY legacy_n_index (n)) COMMENT \'old\'',
+                'CREATE TRIGGER legacy_bump BEFORE INSERT ON legacy FOR EACH ROW SET NEW.n = 1',
+                'CREATE TABLE kept (legacy_id INT, CONSTRAINT kept_legacy FOREIGN KEY (legacy_id) REFERENCES legacy (id))',
+                'CREATE PROCEDURE touch() SELECT 1',
+            ], { ignoreTables: ['legacy'] });
+
+            expect(snapshot.objects.filter((object) => object.table === 'legacy' || (object.table === null && object.name.startsWith('legacy')))).toEqual([]);
+            expect(snapshot.objects).toContainEqual({
+                kind: 'constraint',
+                table: 'kept',
+                name: 'kept_legacy',
+                definition: 'CONSTRAINT `kept_legacy` FOREIGN KEY (`legacy_id`) REFERENCES `legacy` (`id`)',
+            });
+            expect(snapshot.objects).toContainEqual(expect.objectContaining({ kind: 'routine', name: 'touch' }));
+        });
+
+        it('refuses a database holding an event', async () => {
+            const read = build(MYSQL_SCOPE, ['CREATE EVENT nightly ON SCHEDULE EVERY 1 DAY DO SELECT 1']);
+
+            await expect(read).rejects.toThrow(SchemaSnapshotError);
+            await expect(read).rejects.toThrow('event nightly');
+        });
+
+        it('refuses a session quoting names with double quotes', async () => {
+            const read = build(MYSQL_SCOPE, [
+                'CREATE TABLE t (a INT)',
+                'SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, \',ANSI_QUOTES\')',
+            ]);
+
+            await expect(read).rejects.toThrow(SchemaSnapshotError);
         });
     });
 });
