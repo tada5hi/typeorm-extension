@@ -14,6 +14,7 @@ import {
     useIntegrationDriver,
 } from '../../data/typeorm/integration';
 import { SNAPSHOT_PROBES } from '../../data/typeorm/snapshot-probes';
+import { cockroachSchemaScript } from '../../data/typeorm/snapshot-probes/cockroachdb';
 import { POSTGRES_UNREAD_OBJECTS, postgresSchemaScript } from '../../data/typeorm/snapshot-probes/postgres';
 
 const driver = useIntegrationDriver();
@@ -48,6 +49,16 @@ function postgresScope(schema: string): ProbeScope {
 
 const POSTGRES_SCOPE = postgresScope(SCOPE);
 
+function cockroachScope(schema: string): ProbeScope {
+    return {
+        ...postgresScope(schema),
+        // v24.3's declarative schema changer fails to drop a schema holding a trigger
+        drop: [`SET use_declarative_schema_changer = 'off'; DROP SCHEMA IF EXISTS ${schema} CASCADE`],
+    };
+}
+
+const COCKROACH_SCOPE = cockroachScope(SCOPE);
+
 const MYSQL_SCOPE: ProbeScope = {
     drop: [`DROP DATABASE IF EXISTS ${SCOPE}`],
     create: [`CREATE DATABASE ${SCOPE}`],
@@ -57,7 +68,7 @@ const MYSQL_SCOPE: ProbeScope = {
 
 const SCOPES: Record<Exclude<IntegrationDriver, 'mongodb'>, ProbeScope> = {
     postgres: POSTGRES_SCOPE,
-    cockroachdb: POSTGRES_SCOPE,
+    cockroachdb: COCKROACH_SCOPE,
     mysql: MYSQL_SCOPE,
     mariadb: MYSQL_SCOPE,
     // a mssql query runner keeps no session outside a transaction: connect to the database
@@ -276,6 +287,103 @@ describe.runIf(supportsSchemaSnapshot(driver))(`src/database/schema/snapshot (${
                 expect(queryRunner.isTransactionActive).toBe(true);
                 // neither committed nor rolled back: the same transaction goes on
                 expect(await read('SELECT txid_current()')).toBe(transaction);
+
+                await queryRunner.rollbackTransaction();
+
+                expect(await read(`SELECT to_regclass('${SCOPE}.pending')::text`)).toBeNull();
+            } finally {
+                try {
+                    await queryRunner.release();
+                } finally {
+                    await dataSource.destroy();
+                }
+            }
+        });
+    });
+    describe.runIf(driver === 'cockroachdb')('cockroachdb', () => {
+        const other = cockroachScope(`${SCOPE}_b`);
+
+        afterAll(async () => {
+            await admin([...COCKROACH_SCOPE.drop, ...other.drop], true);
+        });
+
+        it('snapshots an empty schema', async () => {
+            expect(await build(COCKROACH_SCOPE, [])).toEqual({ objects: [] });
+        });
+
+        it('identical DDL in two schemas', async () => {
+            const a = await build(COCKROACH_SCOPE, cockroachSchemaScript(`${SCOPE}.`));
+            const b = await build(other, cockroachSchemaScript(`${SCOPE}_b.`));
+
+            expect(compareSchemaSnapshots(a, b)).toEqual([]);
+            expect([...new Set(a.objects.map((object) => object.kind))].sort()).toEqual([
+                'column',
+                'comment',
+                'constraint',
+                'index',
+                'routine',
+                'sequence',
+                'table',
+                'trigger',
+                'type',
+                'view',
+            ]);
+            // no qualifier of the own database or schema is left, neither in a body nor in a literal
+            expect(a.objects.filter((object) => object.kind !== 'comment' && /defaultdb|snapshot_probe/.test(object.definition))).toEqual([]);
+        });
+
+        it('ignoreTables drops dependents', async () => {
+            const snapshot = await build(COCKROACH_SCOPE, [
+                'CREATE FUNCTION bump() RETURNS TRIGGER LANGUAGE PLpgSQL AS $$ BEGIN RETURN NEW; END $$',
+                'CREATE TABLE legacy (id INT PRIMARY KEY, n INT CONSTRAINT legacy_n CHECK (n > 0), m INT GENERATED ALWAYS AS IDENTITY)',
+                'CREATE INDEX legacy_n_index ON legacy (n)',
+                'CREATE TRIGGER legacy_bump BEFORE INSERT ON legacy FOR EACH ROW EXECUTE FUNCTION bump()',
+                'CREATE SEQUENCE legacy_seq OWNED BY legacy.n',
+                'COMMENT ON TABLE legacy IS \'old\'',
+                'COMMENT ON COLUMN legacy.n IS \'n\'',
+                'COMMENT ON INDEX legacy@legacy_n_index IS \'by n\'',
+                'COMMENT ON CONSTRAINT legacy_n ON legacy IS \'positive\'',
+                'CREATE TABLE kept (legacy_id INT CONSTRAINT kept_legacy REFERENCES legacy (id))',
+            ], { ignoreTables: ['legacy'] });
+
+            expect(snapshot.objects.filter((object) => object.table === 'legacy' || (object.table === null && object.name.startsWith('legacy')))).toEqual([]);
+            expect(snapshot.objects).toContainEqual({
+                kind: 'constraint',
+                table: 'kept',
+                name: 'kept_legacy',
+                definition: 'CONSTRAINT kept_legacy FOREIGN KEY (legacy_id) REFERENCES legacy(id)',
+            });
+            expect(snapshot.objects).toContainEqual(expect.objectContaining({ kind: 'routine', name: 'bump()' }));
+        });
+
+        it('leaves the session as it was', async () => {
+            await admin(COCKROACH_SCOPE.drop, true);
+            await admin(COCKROACH_SCOPE.create, false);
+
+            const dataSource = new DataSource(createIntegrationDataSourceOptions([], COCKROACH_SCOPE.options));
+
+            await dataSource.initialize();
+
+            const queryRunner = dataSource.createQueryRunner();
+            const read = async (sql: string) => Object.values((await queryRunner.query(sql))[0])[0];
+
+            try {
+                await queryRunner.query(`SET search_path TO public, ${SCOPE}`);
+                await queryRunner.startTransaction();
+                await queryRunner.query(`CREATE TABLE ${SCOPE}.pending (id INT PRIMARY KEY)`);
+
+                const snapshot = await getSchemaSnapshot(dataSource, { queryRunner });
+
+                expect(snapshot.objects).toContainEqual({
+                    kind: 'column',
+                    table: 'pending',
+                    name: 'id',
+                    definition: 'INT8 NOT NULL',
+                });
+                expect(await read('SHOW search_path')).toBe(`public, ${SCOPE}`);
+                expect(queryRunner.isTransactionActive).toBe(true);
+                // neither committed nor rolled back: the table is there until the rollback
+                expect(await read(`SELECT to_regclass('${SCOPE}.pending')::text`)).not.toBeNull();
 
                 await queryRunner.rollbackTransaction();
 
