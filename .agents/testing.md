@@ -44,7 +44,7 @@ Not every driver can do everything, so `test/data/typeorm/integration.ts` expose
 | `supportsSearchSchema` | all but postgres/cockroachdb/mssql | no `driver.searchSchema` |
 | `supportsSearchPathOption` | all but postgres | no `search_path` option |
 | `supportsSchemaSnapshot` | mongodb | no relational schema |
-| `supportsMigrationBaseline` | all but postgres/mysql/mariadb | the baseline spec is verified there only (the snapshot recipe adopts on every driver) |
+| `supportsMigrationBaseline` | cockroachdb, mssql, oracle, mongodb | the baseline spec is verified on postgres, mysql and mariadb only (the snapshot recipe adopts on every relational driver) |
 
 ```bash
 docker run -d --name tex-pg -e POSTGRES_USER=test -e POSTGRES_PASSWORD=test -e POSTGRES_DB=test -p 55432:5432 postgres:18-alpine
