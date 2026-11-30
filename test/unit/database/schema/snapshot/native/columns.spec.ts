@@ -1,3 +1,4 @@
+import type { QueryRunner } from 'typeorm';
 import { describe, expect, it } from 'vitest';
 import {
     buildColumnStatement,
@@ -126,6 +127,64 @@ describe('database/schema/snapshot/native/columns', () => {
         expect(() => read('a INT8 NULL DEFAULT 1 ON UPDATE 2 ON UPDATE 3')).toThrow(SchemaSnapshotError);
         expect(() => read('a STRING NULL ON UPDATE \'unterminated')).toThrow(SchemaSnapshotError);
         expect(() => read('(a) STRING ON UPDATE \'x\'')).toThrow(SchemaSnapshotError);
+    });
+
+    it('skips constraint, index and family lines, whatever their names hold', () => {
+        const read = (line: string) => readOnUpdateClauses('t', `CREATE TABLE t (\n\t${line}\n)`);
+
+        expect(read('CONSTRAINT "owner\'s_fk" FOREIGN KEY (b) REFERENCES public.t(id) ON UPDATE CASCADE')).toEqual(new Map());
+        expect(read('INDEX "it\'s" (c ASC) WHERE c > 0:::INT8')).toEqual(new Map());
+        expect(read('FAMILY "fam\'s" (id, "can\'t")')).toEqual(new Map());
+        expect(read('UNIQUE INDEX "u\'s" (c ASC)')).toEqual(new Map());
+        // a column named like a clause keyword prints lower case
+        expect(read('index INT8 NULL ON UPDATE 1:::INT8')).toEqual(new Map([['index', '1:::INT8']]));
+        expect(read('inverted INT8 NULL ON UPDATE 2:::INT8')).toEqual(new Map([['inverted', '2:::INT8']]));
+        // a column line which can not be read still throws
+        expect(() => read('"can\'t" INT8 NULL ON UPDATE 1:::INT8')).toThrow(SchemaSnapshotError);
+    });
+
+    it('reads an array ON UPDATE expression', () => {
+        const read = (line: string) => readOnUpdateClauses('t', `CREATE TABLE t (\n\t${line}\n)`);
+
+        expect(read('k STRING[] NULL ON UPDATE ARRAY[\'x\':::STRING]:::STRING[]'))
+            .toEqual(new Map([['k', 'ARRAY[\'x\':::STRING]:::STRING[]']]));
+    });
+
+    it('does not parse the statement of a table left out', async () => {
+        const statements = [
+            { table: 'kept', statement: 'CREATE TABLE public.kept (\n\ta INT8 NULL ON UPDATE 1:::INT8\n)' },
+            { table: 'skipped', statement: 'CREATE TABLE public.skipped (\n\t"can\'t" INT8 NULL ON UPDATE 1:::INT8\n)' },
+        ];
+        const runner = {
+            connection: { options: { type: 'cockroachdb' } },
+            async query(sql: string) {
+                if (sql.includes('crdb_internal.create_statements')) {
+                    return statements;
+                }
+
+                return [
+                    {
+                        table: 'kept',
+                        column: 'a',
+                        system: 0,
+                    },
+                    {
+                        table: 'skipped',
+                        column: 'can\'t',
+                        system: 0,
+                    },
+                ];
+            },
+        } as unknown as QueryRunner;
+
+        const columns = await readNativeColumns(runner, ['kept']);
+
+        expect(columns?.get('kept')?.get('a')?.onUpdate).toBe('1:::INT8');
+        await expect(readNativeColumns(runner, ['kept', 'skipped'])).rejects.toThrow(SchemaSnapshotError);
+    });
+
+    it('matches the cockroachdb shard column name literally', () => {
+        expect(buildColumnStatement('cockroachdb')?.sql).toContain('LIKE \'crdb!_internal!_%!_shard!_%\' ESCAPE \'!\'');
     });
 
     it('lists every better-sqlite3 column and marks a generated one', async () => {

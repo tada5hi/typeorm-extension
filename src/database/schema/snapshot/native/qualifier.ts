@@ -1,6 +1,6 @@
-import type { QueryRunner } from 'typeorm';
+import type { DataSourceOptions, QueryRunner } from 'typeorm';
 import { useSource } from './catalogue';
-import { tokenize } from './tokens';
+import { decodeName, tokenize } from './tokens';
 import type { SchemaSnapshotTable } from '../types';
 
 /**
@@ -25,8 +25,9 @@ export async function readOwnSchema(queryRunner: QueryRunner): Promise<string | 
 
             break;
         case 'oracle':
-            // the session's schema, whatever options.schema says: the readers use the user_ views
-            sql = 'SELECT sys_context(\'USERENV\', \'CURRENT_SCHEMA\') AS "schema" FROM dual';
+            // the owner the user_ views describe: the session user, whatever options.schema or an
+            // ALTER SESSION SET CURRENT_SCHEMA says
+            sql = 'SELECT sys_context(\'USERENV\', \'CURRENT_USER\') AS "schema" FROM dual';
 
             break;
         default:
@@ -45,23 +46,25 @@ export async function readOwnSchema(queryRunner: QueryRunner): Promise<string | 
 /**
  * Remove the qualifier of the own schema (`app.`, `"app".`, `[app].`) from a definition: a
  * word or quoted identifier naming the schema, followed by a dot and a name, and not itself
- * after a dot. Literals and identifiers are tokens, so their content is never touched. Text
- * whose quoting `tokenize` can not read for sure is returned unchanged (fail closed: a
- * spurious difference across schemas, never a literal changed).
+ * after a dot. A quoted identifier is compared by the name it stands for (`[[app]]]` is the
+ * schema `[app]`, `[app]` the schema `app`), a word as written. Literals and identifiers are
+ * tokens, so their content is never touched. Text whose quoting `tokenize` can not read for
+ * sure is returned unchanged (fail closed: a spurious difference across schemas, never a
+ * literal changed).
  */
-export function stripOwnQualifier(text: string, schema: string): string {
-    const tokens = tokenize(text);
+export function stripOwnQualifier(text: string, schema: string, type: DataSourceOptions['type']): string {
+    const tokens = tokenize(text, type);
 
     if (!tokens) {
         return text;
     }
 
-    const forms = new Set([schema, `"${schema}"`, `[${schema}]`]);
     const isName = (index: number) => tokens[index]?.kind === 'word' || tokens[index]?.kind === 'identifier';
+    const isOwn = (index: number) => isName(index) && decodeName(tokens[index]) === schema;
 
     return tokens.filter((token, i) => {
-        const qualifier = isName(i) && forms.has(token.text) && tokens[i + 1]?.text === '.' && isName(i + 2) && tokens[i - 1]?.text !== '.';
-        const dot = token.text === '.' && i > 0 && isName(i - 1) && forms.has(tokens[i - 1].text) && isName(i + 1) && tokens[i - 2]?.text !== '.';
+        const qualifier = isOwn(i) && tokens[i + 1]?.text === '.' && isName(i + 2) && tokens[i - 1]?.text !== '.';
+        const dot = token.text === '.' && i > 0 && isOwn(i - 1) && isName(i + 1) && tokens[i - 2]?.text !== '.';
 
         return !qualifier && !dot;
     }).map((token) => token.text).join('');
@@ -70,8 +73,8 @@ export function stripOwnQualifier(text: string, schema: string): string {
 /**
  * The table with the own schema qualifier removed from every expression and definition.
  */
-export function unqualifyTable(table: SchemaSnapshotTable, schema: string): SchemaSnapshotTable {
-    const strip = <T extends string | null>(value: T): T => (value === null ? value : stripOwnQualifier(value, schema) as T);
+export function unqualifyTable(table: SchemaSnapshotTable, schema: string, type: DataSourceOptions['type']): SchemaSnapshotTable {
+    const strip = <T extends string | null>(value: T): T => (value === null ? value : stripOwnQualifier(value, schema, type) as T);
 
     return {
         ...table,

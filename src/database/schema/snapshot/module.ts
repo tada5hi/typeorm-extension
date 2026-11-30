@@ -347,7 +347,7 @@ async function readSnapshot(
                     options: options ? options.get(name) ?? null : undefined,
                 });
 
-                return schema ? unqualifyTable(snapshot, schema) : snapshot;
+                return schema ? unqualifyTable(snapshot, schema, type) : snapshot;
             })
             .sort((a, b) => compare(a.name, b.name)),
         views: views.map((view) : SchemaSnapshotView => ({

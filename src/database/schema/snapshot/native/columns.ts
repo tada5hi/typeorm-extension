@@ -2,7 +2,7 @@ import type { DataSourceOptions, QueryRunner } from 'typeorm';
 import type { CatalogueStatement, NativeColumn } from './types';
 import { SchemaSnapshotError } from '../../../../errors/schema-snapshot';
 import { flag, readCatalogue, useSource } from './catalogue';
-import { tokenize } from './tokens';
+import { decodeName, tokenize } from './tokens';
 
 /**
  * One catalogue row: one column of a table, with what typeorm misreads or leaves out.
@@ -63,7 +63,8 @@ export function buildColumnStatement(
                         'CASE WHEN ic.is_hidden = \'YES\' AND ((ic.column_default = \'unique_rowid()\' AND EXISTS (' +
                         'SELECT 1 FROM pg_catalog.pg_constraint pk WHERE pk.conrelid = t.oid AND pk.contype = \'p\' ' +
                         'AND array_length(pk.conkey, 1) = 1 AND pk.conkey[1] = a.attnum)) ' +
-                        'OR (a.attname LIKE \'crdb_internal_%_shard_%\' AND a.attgenerated <> \'\')) THEN 1 ELSE 0 END AS "system"' :
+                        // the underscores escaped: a bare one matches any character
+                        'OR (a.attname LIKE \'crdb!_internal!_%!_shard!_%\' ESCAPE \'!\' AND a.attgenerated <> \'\')) THEN 1 ELSE 0 END AS "system"' :
                         'NULL AS "options", 0 AS "system"',
                     'FROM pg_catalog.pg_attribute a',
                     'JOIN pg_catalog.pg_class t ON t.oid = a.attrelid',
@@ -188,7 +189,12 @@ export function normalizeColumnRows(
     return result;
 }
 
-const CLAUSES = new Set(['CONSTRAINT', 'INDEX', 'UNIQUE', 'INVERTED', 'VECTOR', 'FAMILY', 'CHECK', 'PRIMARY', 'FOREIGN']);
+/**
+ * A line of a table element that is no column: cockroachdb prints these keywords upper case,
+ * while a bare column name is lower case (a name with an upper case letter is quoted), so a
+ * column named `index` or `inverted` is no clause.
+ */
+const CLAUSE = /^(?:CONSTRAINT|INDEX|UNIQUE|INVERTED|VECTOR|FAMILY|CHECK|PRIMARY|FOREIGN)(?![\w$])/;
 
 /**
  * The `ON UPDATE` expression of each column of a cockroachdb `CREATE TABLE` statement, which
@@ -203,7 +209,13 @@ export function readOnUpdateClauses(table: string, statement: string): Map<strin
 
     for (const line of statement.split('\n').filter((part) => /^\s/.test(part))) {
         const text = line.trim().replace(/,$/, '');
-        const tokens = tokenize(text);
+
+        // before the tokens: a constraint name may hold a quote (`CONSTRAINT "owner's_fk" ... ON UPDATE CASCADE`)
+        if (CLAUSE.test(text)) {
+            continue;
+        }
+
+        const tokens = tokenize(text, 'cockroachdb');
 
         if (!tokens) {
             if (/\bON\s+UPDATE\b/i.test(text)) {
@@ -214,10 +226,6 @@ export function readOnUpdateClauses(table: string, statement: string): Map<strin
         }
 
         const [first] = tokens;
-
-        if (first?.kind === 'word' && CLAUSES.has(first.text.toUpperCase())) {
-            continue;
-        }
 
         // ON and UPDATE as words, apart from whitespace
         const words = tokens.map((token, i) => ({ token, i })).filter(({ token }) => token.text.trim() !== '');
@@ -235,7 +243,7 @@ export function readOnUpdateClauses(table: string, statement: string): Map<strin
         }
 
         const update = tokens.findIndex((token, i) => i > clauses[0] && /^UPDATE$/i.test(token.text));
-        const name = first.kind === 'identifier' ? first.text.slice(1, -1).replace(/""/g, '"') : first.text;
+        const name = decodeName(first);
 
         result.set(name, tokens.slice(update + 1).map((token) => token.text).join('').trim());
     }
@@ -269,7 +277,14 @@ export async function readNativeColumns(
         schema ? [schema] : [],
     ) as { table: string, statement: string }[];
 
+    const wanted = new Set(tables);
+
     for (const { table, statement } of statements) {
+        // a table left out (ignoreTables) is not read: its statement may not be readable
+        if (!wanted.has(table)) {
+            continue;
+        }
+
         const clauses = readOnUpdateClauses(table, statement);
 
         for (const [name, column] of result.get(table) ?? []) {

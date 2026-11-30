@@ -62,3 +62,12 @@ export type NativeKeys = {
 export type ConstraintPart = 'primaryKey' | 'uniques' | 'checks' | 'foreignKeys';
 
 export type NativeConstraints = Pick<SchemaSnapshotTable, ConstraintPart>;
+
+/**
+ * One token of a catalogue expression: a string literal, a quoted identifier (`"a"`, mssql
+ * `[a]`, mysql `` `a` ``), a word, or any other single character.
+ */
+export type Token = {
+    kind: 'literal' | 'identifier' | 'word' | 'other',
+    text: string,
+};

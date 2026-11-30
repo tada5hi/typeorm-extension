@@ -1,17 +1,21 @@
-/**
- * One token of a catalogue expression: a string literal, a quoted identifier (`"a"`, `[a]`,
- * `` `a` ``), a word, or any other single character.
- */
-type Token = {
-    kind: 'literal' | 'identifier' | 'word' | 'other',
-    text: string,
-};
+import type { DataSourceOptions } from 'typeorm';
+import type { Token } from './types';
 
-const QUOTES: Record<string, string> = {
-    '"': '"',
-    '[': ']',
-    '`': '`',
-};
+/**
+ * The identifier quotes of a dialect (opening to closing). A bracket quotes a name on mssql
+ * only: elsewhere it is array punctuation (cockroachdb `ARRAY['x':::STRING]`, `STRING[]`).
+ */
+function quotesOf(type: DataSourceOptions['type']): Record<string, string> {
+    switch (type) {
+        case 'mssql':
+            return { '"': '"', '[': ']' };
+        case 'mysql':
+        case 'mariadb':
+            return { '"': '"', '`': '`' };
+        default:
+            return { '"': '"' };
+    }
+}
 
 /**
  * The index after a quoted run starting at `start` (the opening quote), or -1 when it does not
@@ -35,12 +39,14 @@ function scan(text: string, start: number, close: string, backslash: boolean): n
 }
 
 /**
- * Split a catalogue expression into tokens, or undefined when its quoting can not be told apart
- * for sure: a comment (`--`, `/*`), an oracle q-quote (`q'[...]'`), a national literal (`N'...'`),
- * a quote character inside a quoted identifier, or an unterminated quote. A caller then leaves the
- * text untouched: misreading a literal could change what it compares.
+ * Split a catalogue expression of the dialect into tokens, or undefined when its quoting can not
+ * be told apart for sure: a comment (`--`, `/*`), an oracle q-quote (`q'[...]'`), a national
+ * literal (`N'...'`), a quote character inside a quoted identifier, an unterminated quote, or a
+ * backtick outside mysql and mariadb. A caller then leaves the text untouched: misreading a
+ * literal could change what it compares.
  */
-export function tokenize(text: string): Token[] | undefined {
+export function tokenize(text: string, type: DataSourceOptions['type']): Token[] | undefined {
+    const quotes = quotesOf(type);
     const tokens: Token[] = [];
     let i = 0;
 
@@ -67,8 +73,10 @@ export function tokenize(text: string): Token[] | undefined {
 
             tokens.push({ kind: 'literal', text: text.slice(i, end) });
             i = end;
-        } else if (QUOTES[char]) {
-            const end = scan(text, i, QUOTES[char], false);
+        } else if (char === '`' && !quotes[char]) {
+            return undefined;
+        } else if (quotes[char]) {
+            const end = scan(text, i, quotes[char], false);
 
             if (end === -1 || text.slice(i + 1, end - 1).includes('\'')) {
                 return undefined;
@@ -88,4 +96,18 @@ export function tokenize(text: string): Token[] | undefined {
     }
 
     return tokens;
+}
+
+/**
+ * The name a word or quoted identifier token stands for: a quoted one without its quotes and
+ * with a doubled closing quote undone (`[a]]b]` -> `a]b`, `"a""b"` -> `a"b`), a word as written.
+ */
+export function decodeName(token: Token): string {
+    if (token.kind !== 'identifier') {
+        return token.text;
+    }
+
+    const close = token.text.at(-1) as string;
+
+    return token.text.slice(1, -1).replaceAll(close + close, close);
 }
