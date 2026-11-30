@@ -48,20 +48,21 @@ function scrub(tokens: SnapshotToken[], generated: Set<string>): SnapshotToken[]
 }
 
 /**
- * The tokens without the first run of words `length` finds (the number of words of the run
- * starting at word `i`, 0 for none), and without the whitespace inside it.
+ * The tokens without each run of words `length` finds (the number of words of the run starting
+ * at word `i`, 0 for none), and without the whitespace inside it.
  */
 function without(tokens: SnapshotToken[], length: (words: SnapshotToken[], i: number) => number): SnapshotToken[] {
     const words = wordsOf(tokens);
-    const start = words.findIndex((_, i) => length(words, i) > 0);
+    const dropped = new Set<SnapshotToken>();
 
-    if (start === -1) {
-        return tokens;
+    for (let i = 0; i < words.length; i++) {
+        const run = length(words, i);
+
+        words.slice(i, i + run).forEach((word) => dropped.add(word));
+        i += Math.max(run - 1, 0);
     }
 
-    const run = words.slice(start, start + length(words, start));
-
-    return tokens.filter((token) => !run.includes(token));
+    return tokens.filter((token) => !dropped.has(token));
 }
 
 /**
@@ -78,12 +79,32 @@ function withoutStart(tokens: SnapshotToken[]): SnapshotToken[] {
 }
 
 /**
- * Without `SEGMENT CREATION DEFERRED | IMMEDIATE` of a materialized view, which its first rows
- * turn from deferred to immediate.
+ * A materialized view without what `GET_DDL` prints of its storage whatever the transforms
+ * (`PCTFREE n`, `PCTUSED n`, `INITRANS n`, `MAXTRANS n`, `NOCOMPRESS`, `LOGGING`, `NOLOGGING`,
+ * also of its index) and without `SEGMENT CREATION DEFERRED | IMMEDIATE`, which its first rows
+ * turn to immediate; only before the `AS` of its query, which is kept as written.
  */
-function withoutSegmentCreation(tokens: SnapshotToken[]): SnapshotToken[] {
-    return without(tokens, (words, i) => (words[i].text === 'SEGMENT' && words[i + 1]?.text === 'CREATION' &&
-        /^(?:DEFERRED|IMMEDIATE)$/.test(words[i + 2]?.text ?? '') ? 3 : 0));
+function materializedOf(tokens: SnapshotToken[]): SnapshotToken[] {
+    let depth = 0;
+    const query = tokens.findIndex((token) => {
+        depth += Number(token.text === '(') - Number(token.text === ')');
+
+        return depth === 0 && token.kind === 'word' && token.text === 'AS';
+    });
+    const end = query === -1 ? tokens.length : query;
+    const head = without(tokens.slice(0, end), (words, i) => {
+        if (/^(?:PCTFREE|PCTUSED|INITRANS|MAXTRANS)$/.test(words[i].text) && /^\d+$/.test(words[i + 1]?.text ?? '')) {
+            return 2;
+        }
+
+        if (words[i].text === 'SEGMENT' && words[i + 1]?.text === 'CREATION' && /^(?:DEFERRED|IMMEDIATE)$/.test(words[i + 2]?.text ?? '')) {
+            return 3;
+        }
+
+        return Number(/^(?:NOCOMPRESS|LOGGING|NOLOGGING)$/.test(words[i].text));
+    });
+
+    return [...head, ...tokens.slice(end)];
 }
 
 /**
@@ -193,8 +214,8 @@ function tableOf(name: string, text: string, generated: Set<string>): SchemaSnap
  * - tables (see `tableOf`), the table of a materialized view too;
  * - indexes with their visibility, those backing a constraint too (a constraint on an index of
  *   its own differs from one which built its index);
- * - views (with their frozen column list) and materialized views (without their segment
- *   creation), triggers (on their table or view), functions, procedures, packages and types
+ * - views (with their frozen column list) and materialized views (without their storage and
+ *   segment creation), triggers (on their table or view), functions, procedures, packages and types
  *   with their bodies, and sequences without `START WITH` (their high-water mark);
  * - comments on tables, views, materialized views and their columns, named like those of
  *   postgres.
@@ -282,7 +303,7 @@ export const readOracleSnapshot: SnapshotReader = async (context: SnapshotReadCo
             if (kind === 'sequence') {
                 kept = withoutStart(tokens);
             } else if (materialized) {
-                kept = withoutSegmentCreation(tokens);
+                kept = materializedOf(tokens);
             }
 
             objects.push({

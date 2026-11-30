@@ -108,8 +108,9 @@ describe('database/schema/snapshot/oracle', () => {
                     kind: 'materialized view',
                     table: null,
                     name: 'M',
-                    ddl: '\n  CREATE MATERIALIZED VIEW "TEX"."M" ("ID")\n  SEGMENT CREATION IMMEDIATE\n  ORGANIZATION HEAP PCTFREE 10\n  BUILD IMMEDIATE\n  ' +
-                        'REFRESH FORCE ON DEMAND\n  AS SELECT id FROM p',
+                    ddl: '\n  CREATE MATERIALIZED VIEW "TEX"."M" ("ID")\n  SEGMENT CREATION IMMEDIATE\n  ORGANIZATION HEAP PCTFREE 10 PCTUSED 40 INITRANS 1 ' +
+                        'MAXTRANS 255 \n NOCOMPRESS LOGGING\n  BUILD IMMEDIATE\n  USING INDEX PCTFREE 10 INITRANS 2 MAXTRANS 255 \n  ' +
+                        'REFRESH FORCE ON DEMAND\n  AS SELECT id, LOGGING, PCTFREE FROM p WHERE PCTFREE > 1',
                 },
                 {
                     kind: 'sequence',
@@ -185,7 +186,9 @@ describe('database/schema/snapshot/oracle', () => {
             object('index', 'U', 'U_I', 'CREATE INDEX "TEX"."U_I" ON "TEX"."U" ("A", "B") INVISIBLE'),
             object('view', null, 'V', 'CREATE OR REPLACE FORCE EDITIONABLE VIEW "TEX"."V" ("A", "B", "R") AS SELECT "A","B", "R" FROM t'),
             // the segment is created with the first rows
-            object('view', null, 'M', 'CREATE MATERIALIZED VIEW "TEX"."M" ("ID") ORGANIZATION HEAP PCTFREE 10 BUILD IMMEDIATE REFRESH FORCE ON DEMAND AS SELECT id FROM p'),
+            // its storage goes, its query stays as written
+            object('view', null, 'M', 'CREATE MATERIALIZED VIEW "TEX"."M" ("ID") ORGANIZATION HEAP BUILD IMMEDIATE USING INDEX ' +
+                'REFRESH FORCE ON DEMAND AS SELECT id, LOGGING, PCTFREE FROM p WHERE PCTFREE > 1'),
             object('sequence', null, 'S', 'CREATE SEQUENCE "TEX"."S" MINVALUE -10 MAXVALUE 9999999999999999999999999999 INCREMENT BY 5 ' +
                 'CACHE 20 NOORDER NOCYCLE NOKEEP NOSCALE GLOBAL'),
             object('trigger', 'T', 'TRG', 'CREATE OR REPLACE EDITIONABLE TRIGGER "TEX"."TRG" BEFORE INSERT ON t FOR EACH ROW BEGIN :NEW.b := 1; END; ' +
@@ -209,6 +212,8 @@ describe('database/schema/snapshot/oracle', () => {
 
         expect(objects[0].definition).toBe('CREATE TABLE "TEX"."H" PARTITION BY HASH ("A") (PARTITION "#" , PARTITION "P2" )');
         expect(ORACLE_STATEMENTS.generated).toContain('NVL(subobject_name, object_name)');
+        // the server's own comment on a materialized view names the owner
+        expect(ORACLE_STATEMENTS.comments).toContain('comments <> \'snapshot table for snapshot \' || USER');
     });
 
     it('removes volatile START WITH', async () => {

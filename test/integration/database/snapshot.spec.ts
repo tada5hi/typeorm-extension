@@ -696,6 +696,21 @@ describe.runIf(supportsSchemaSnapshot(driver))(`src/database/schema/snapshot (${
             expect(a.objects.filter((object) => /snapshot_probe|SYS_|ISEQ\$\$/i.test(object.definition))).toEqual([]);
         });
 
+        it('a materialized view without a comment as two users', async () => {
+            // the server comments it with its owner's name
+            const script = (q: string) => [
+                `CREATE TABLE ${q}p (id NUMBER PRIMARY KEY, k NUMBER)`,
+                `CREATE MATERIALIZED VIEW ${q}m AS SELECT id, k FROM ${q}p`,
+                `CREATE INDEX ${q}m_k ON ${q}m (k)`,
+            ];
+            const a = await build(ORACLE_SCOPE, script(`${SCOPE}.`));
+            const b = await build(other, script(`${SCOPE}_b.`));
+
+            expect(compareSchemaSnapshots(a, b)).toEqual([]);
+            expect(a.objects.filter((object) => /snapshot_probe|PCTFREE|SEGMENT CREATION/i.test(object.definition))).toEqual([]);
+            expect(a.objects).toContainEqual(expect.objectContaining({ kind: 'view', name: 'M' }));
+        }, 180_000);
+
         it('compares the owner of a foreign key target', async () => {
             const scope = oracleScope(SCOPE, [
                 `CREATE USER ${ext} IDENTIFIED BY "Snapshot1" QUOTA UNLIMITED ON users`,
@@ -740,10 +755,11 @@ describe.runIf(supportsSchemaSnapshot(driver))(`src/database/schema/snapshot (${
         });
 
         it('refuses a materialized view refreshed on a schedule', async () => {
-            // its refresh job holds the next date, which the snapshot does not read
+            // its refresh job holds the next date, which the snapshot does not read (tomorrow: a job
+            // running now would keep a session of the user open and block dropping it)
             const read = build(ORACLE_SCOPE, [
                 'CREATE TABLE t (id NUMBER PRIMARY KEY)',
-                'CREATE MATERIALIZED VIEW m REFRESH COMPLETE START WITH SYSDATE NEXT SYSDATE + 1 AS SELECT id FROM t',
+                'CREATE MATERIALIZED VIEW m REFRESH COMPLETE START WITH SYSDATE + 1 NEXT SYSDATE + 2 AS SELECT id FROM t',
             ]);
 
             await expect(read).rejects.toThrow(SchemaSnapshotError);

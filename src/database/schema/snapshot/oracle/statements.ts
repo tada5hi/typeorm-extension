@@ -108,7 +108,9 @@ const DEFINITIONS = [
 const COMMENTS = 'SELECT c.table_name AS "table", LOWER(c.table_type) AS "name", c.comments AS "definition" FROM user_tab_comments c ' +
     'WHERE c.comments IS NOT NULL AND c.table_type IN (\'TABLE\', \'VIEW\') ' +
     'AND NOT EXISTS (SELECT 1 FROM user_mviews m WHERE m.container_name = c.table_name) ' +
+    // without the server's own comment, which names the owner
     'UNION ALL SELECT mview_name, \'view\', comments FROM user_mview_comments WHERE comments IS NOT NULL ' +
+    'AND comments <> \'snapshot table for snapshot \' || USER || \'.\' || mview_name ' +
     'UNION ALL SELECT table_name, \'column.\' || column_name, comments FROM user_col_comments WHERE comments IS NOT NULL';
 
 /**
