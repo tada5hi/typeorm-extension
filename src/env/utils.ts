@@ -5,10 +5,31 @@ import {
     toArray,
     toBool,
 } from 'envix';
+import type { LogLevel } from 'typeorm';
+import type { LoggerOptions } from 'typeorm/logger/LoggerOptions';
 import type { DataSourceCacheOption } from '../data-source';
 import { EnvironmentVariableName } from './constants';
 
-export function transformLogging(input?: string) : boolean | string | string[] | undefined {
+const LOG_LEVELS : readonly LogLevel[] = [
+    'query',
+    'schema',
+    'error',
+    'warn',
+    'info',
+    'log',
+    'migration',
+];
+
+function toLogLevel(input: string) : LogLevel | undefined {
+    return LOG_LEVELS.find((level) => level === input);
+}
+
+/**
+ * Parse DB_LOGGING: a boolean, 'all' or a list of typeorm log levels.
+ * A list with an unknown level (or no level at all) is ignored as a whole,
+ * so a typo leaves the logging of the data source file in effect.
+ */
+export function transformLogging(input?: string) : LoggerOptions | undefined {
     if (typeof input === 'undefined') {
         return undefined;
     }
@@ -23,7 +44,7 @@ export function transformLogging(input?: string) : boolean | string | string[] |
         return 'all';
     }
 
-    return toArray(input) ?? [];
+    return toArray<LogLevel>(input, { min: 1, map: toLogLevel });
 }
 
 export function transformCache(input?: string) : DataSourceCacheOption | undefined {

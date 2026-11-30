@@ -149,6 +149,41 @@ describe('src/data-source/options/env', () => {
             expect(useEnv('logging')).toEqual(['query', 'error']);
         });
 
+        it('should read every typeorm log level', () => {
+            process.env[EnvironmentVariableName.LOGGING] = 'query,schema,error,warn,info,log,migration';
+            resetEnv();
+
+            expect(useEnv('logging')).toEqual(['query', 'schema', 'error', 'warn', 'info', 'log', 'migration']);
+        });
+
+        it('should ignore a DB_LOGGING list with an unknown level', () => {
+            process.env[EnvironmentVariableName.LOGGING] = 'query,eror';
+            resetEnv();
+
+            expect(useEnv('logging')).toBeUndefined();
+        });
+
+        it('should keep the logging of the file with an invalid DB_LOGGING list', () => {
+            process.env[EnvironmentVariableName.TYPE] = 'better-sqlite3';
+            process.env[EnvironmentVariableName.LOGGING] = 'query,eror';
+            resetEnv();
+
+            const options = mergeDataSourceOptionsWithEnv({
+                type: 'better-sqlite3',
+                database: ':memory:',
+                logging: ['error'],
+            });
+
+            expect(options.logging).toEqual(['error']);
+        });
+
+        it('should ignore an empty DB_LOGGING list', () => {
+            process.env[EnvironmentVariableName.LOGGING] = ' , ';
+            resetEnv();
+
+            expect(useEnv('logging')).toBeUndefined();
+        });
+
         it('should default the better-sqlite3 database without a file value', () => {
             process.env[EnvironmentVariableName.TYPE] = 'better-sqlite3';
             resetEnv();

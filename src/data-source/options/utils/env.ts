@@ -2,7 +2,6 @@ import type { DataSourceOptions } from 'typeorm';
 import type { BaseDataSourceOptions } from 'typeorm/data-source/BaseDataSourceOptions';
 import type { PostgresDataSourceOptions } from 'typeorm/driver/postgres/PostgresDataSourceOptions';
 import type { DatabaseType } from 'typeorm/driver/types/DatabaseType';
-import type { LoggerOptions } from 'typeorm/logger/LoggerOptions';
 import { EnvironmentVariableName, useEnv } from '../../../env';
 import { OptionsError } from '../../../errors';
 import { mergeDataSourceOptions } from './merge';
@@ -172,7 +171,7 @@ function readRawDataSourceOptionsFromEnv() : DataSourceOptions | undefined {
         migrationsTableName: useEnv('migrationsTableName'),
         // migrationsTransactionMode: useEnv('migra')
         metadataTableName: useEnv('metadataTableName'),
-        logging: useEnv('logging') as LoggerOptions,
+        logging: useEnv('logging'),
         logger: useEnv('logger') as BaseDataSourceOptions['logger'],
         maxQueryExecutionTime: useEnv('maxQueryExecutionTime'),
         synchronize: useEnv('synchronize'),

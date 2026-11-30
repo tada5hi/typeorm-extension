@@ -1,4 +1,5 @@
 import type { DatabaseType } from 'typeorm/driver/types/DatabaseType';
+import type { LoggerOptions } from 'typeorm/logger/LoggerOptions';
 import type { DataSourceCacheOption } from '../data-source';
 import type { EnvironmentName } from './constants';
 
@@ -35,9 +36,10 @@ export interface Environment {
     metadataTableName?: string,
     subscribers: string[],
     /**
-     * Undefined when DB_LOGGING (TYPEORM_LOGGING) is unset.
+     * Undefined when DB_LOGGING (TYPEORM_LOGGING) is unset, or when it
+     * holds a list with an unknown log level.
      */
-    logging?: string[] | boolean | string,
+    logging?: LoggerOptions,
     logger?: string,
     maxQueryExecutionTime?: number,
     debug?: string,
