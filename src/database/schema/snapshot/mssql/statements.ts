@@ -22,10 +22,11 @@ function qualified(schemaId: string, name: string): string {
 
 /**
  * The quoted names of the columns `[objectId, columnId]` of the rows `ic` of `rows` which match
- * `where`, each followed by `suffix`, in `order`.
+ * `where`, each followed by `suffix`, in `order`; unbounded (`nvarchar(max)`), as a list of many
+ * long names outgrows the `nvarchar(4000)` of a bounded input.
  */
 function columnList(rows: string, [objectId, columnId]: [string, string], where: string, order: string, suffix = '\'\''): string {
-    return `(SELECT STRING_AGG(QUOTENAME(c.name) + ${suffix}, ', ') WITHIN GROUP (ORDER BY ${order}) FROM ${rows} ic ` +
+    return `(SELECT STRING_AGG(CAST(QUOTENAME(c.name) + ${suffix} AS nvarchar(max)), ', ') WITHIN GROUP (ORDER BY ${order}) FROM ${rows} ic ` +
         `JOIN sys.columns c ON c.object_id = ${objectId} AND c.column_id = ${columnId} WHERE ${where})`;
 }
 
@@ -35,6 +36,13 @@ function columnList(rows: string, [objectId, columnId]: [string, string], where:
  */
 const VERSION = 'SELECT CASE WHEN CAST(SERVERPROPERTY(\'EngineEdition\') AS int) IN (5, 8) THEN 99 ' +
     'ELSE CAST(SERVERPROPERTY(\'ProductMajorVersion\') AS int) END AS [version]';
+
+/**
+ * Whether the session sees every definition of the schema: the catalogue views leave out the
+ * rows of objects the user holds no permission on and hide the text of a definition without
+ * `VIEW DEFINITION`, both silently. NULL for a schema the user can not see either.
+ */
+const VISIBILITY = 'SELECT HAS_PERMS_BY_NAME(@0, \'SCHEMA\', \'VIEW DEFINITION\') AS [visible]';
 
 /**
  * Objects of the kinds the reader does not read (`kind`, `name`): any object but a table, view,
@@ -65,12 +73,14 @@ const UNREAD = [
 
 /**
  * Tables with their system-time period, system versioning (the history table's schema when it
- * is another, its name, whether the server named it after the table's object id, and the
- * retention), change tracking and lock escalation.
+ * is another, its name, whether the server named it after the table's object id, also with the
+ * suffix it adds when that name is taken, and the retention), change tracking and lock
+ * escalation.
  */
 const TABLES = 'SELECT t.name AS [name], t.temporal_type AS [temporal], t.lock_escalation_desc AS [lockEscalation], ' +
     `CASE WHEN h.schema_id <> ${SCHEMA} THEN SCHEMA_NAME(h.schema_id) END AS [historySchema], h.name AS [historyName], ` +
-    'CASE WHEN h.name = CONCAT(\'MSSQL_TemporalHistoryFor_\', t.object_id) THEN 1 ELSE 0 END AS [historyGenerated], ' +
+    'CASE WHEN h.name = CONCAT(\'MSSQL_TemporalHistoryFor_\', t.object_id) ' +
+    'OR h.name LIKE CONCAT(\'MSSQL[_]TemporalHistoryFor[_]\', t.object_id, \'[_]%\') THEN 1 ELSE 0 END AS [historyGenerated], ' +
     'ct.is_track_columns_updated_on AS [changeTracking], t.history_retention_period AS [retention], ' +
     't.history_retention_period_unit_desc AS [retentionUnit], ' +
     '(SELECT QUOTENAME(s.name) + \', \' + QUOTENAME(e.name) FROM sys.periods p ' +
@@ -82,20 +92,21 @@ const TABLES = 'SELECT t.name AS [name], t.temporal_type AS [temporal], t.lock_e
 /**
  * The columns of the tables and views (the server keeps a view's columns as they were when the
  * view was created): the type (an alias type by its name, qualified when it is not in the
- * schema), collation, identity, computation, default constraint, the column flags (a
- * character or binary column created with `ANSI_PADDING OFF` too) and what the reader refuses
- * (encryption, a typed xml, a bound rule or default).
+ * schema), collation, identity, computation (and whether the column is computed), default
+ * constraint (its id), the column flags (a character or binary column created with
+ * `ANSI_PADDING OFF` too) and what the reader refuses (encryption, a typed xml, a bound rule
+ * or default).
  */
 const COLUMNS = 'SELECT o.name AS [table], c.name AS [name], ' +
     `CASE WHEN y.is_user_defined = 1 THEN ${qualified('y.schema_id', 'y.name')} ELSE y.name END AS [type], ` +
     'y.is_user_defined AS [alias], c.max_length AS [maxLength], c.precision AS [precision], c.scale AS [scale], ' +
     'c.is_nullable AS [nullable], c.collation_name AS [collation], CAST(i.seed_value AS nvarchar(64)) AS [seed], ' +
     'CAST(i.increment_value AS nvarchar(64)) AS [increment], i.is_not_for_replication AS [identityNotForReplication], ' +
-    'k.definition AS [computed], k.is_persisted AS [persisted], c.is_sparse AS [sparse], c.is_column_set AS [columnSet], ' +
+    'c.is_computed AS [isComputed], k.definition AS [computed], k.is_persisted AS [persisted], c.is_sparse AS [sparse], c.is_column_set AS [columnSet], ' +
     'c.is_filestream AS [filestream], c.is_rowguidcol AS [rowguidcol], c.generated_always_type AS [generatedAlways], ' +
     'c.is_hidden AS [hidden], m.masking_function AS [mask], d.definition AS [default], CASE WHEN c.is_ansi_padded = 0 ' +
     'AND TYPE_NAME(c.system_type_id) IN (\'char\', \'varchar\', \'binary\', \'varbinary\') THEN 1 ELSE 0 END AS [unpadded], ' +
-    'CASE WHEN d.is_system_named = 0 THEN QUOTENAME(d.name) END AS [defaultName], c.encryption_type AS [encryption], ' +
+    'd.object_id AS [defaultId], CASE WHEN d.is_system_named = 0 THEN QUOTENAME(d.name) END AS [defaultName], c.encryption_type AS [encryption], ' +
     'c.xml_collection_id AS [xmlCollection], c.rule_object_id AS [rule], ' +
     'CASE WHEN c.default_object_id <> 0 AND d.object_id IS NULL THEN 1 ELSE 0 END AS [boundDefault] ' +
     'FROM sys.columns c JOIN sys.objects o ON o.object_id = c.object_id JOIN sys.types y ON y.user_type_id = c.user_type_id ' +
@@ -117,13 +128,15 @@ function foreignKeyColumns(side: 'parent' | 'referenced'): string {
 }
 
 /**
- * Check constraints and foreign keys (`definition`), named `null` when the server named them.
+ * Check constraints and foreign keys (`definition`), named `null` when the server named them,
+ * with their object id and whether the text of a check is hidden.
  */
-const CONSTRAINTS = 'SELECT o.name AS [table], CASE WHEN k.is_system_named = 0 THEN k.name END AS [name], ' +
+const CONSTRAINTS = 'SELECT o.name AS [table], CASE WHEN k.is_system_named = 0 THEN k.name END AS [name], k.object_id AS [id], ' +
+    'CASE WHEN k.definition IS NULL THEN 1 ELSE 0 END AS [hidden], ' +
     'CONCAT(\'CHECK (\', k.definition, \')\', CASE WHEN k.is_not_for_replication = 1 THEN \' NOT FOR REPLICATION\' END, ' +
     'CASE WHEN k.is_not_trusted = 1 THEN \' NOT TRUSTED\' END, CASE WHEN k.is_disabled = 1 THEN \' DISABLED\' END) AS [definition] ' +
     `FROM sys.check_constraints k JOIN sys.objects o ON o.object_id = k.parent_object_id WHERE ${own('o')} ` +
-    'UNION ALL SELECT o.name, CASE WHEN f.is_system_named = 0 THEN f.name END, ' +
+    'UNION ALL SELECT o.name, CASE WHEN f.is_system_named = 0 THEN f.name END, f.object_id, 0, ' +
     `CONCAT('FOREIGN KEY (', ${foreignKeyColumns('parent')}, ') REFERENCES ', ` +
     `${qualified('r.schema_id', 'r.name')}, ' (', ${foreignKeyColumns('referenced')}, ` +
     '\') ON DELETE \', ' +
@@ -137,8 +150,9 @@ const CONSTRAINTS = 'SELECT o.name AS [table], CASE WHEN k.is_system_named = 0 T
 
 /**
  * Indexes of tables and views (no heaps, xml, spatial or hash indexes, no hypothetical ones),
- * with the primary key or unique constraint they back: the key columns in order, included
- * columns (all of a columnstore) by name, the columnstore order (SQL Server 2022) and options.
+ * with the primary key or unique constraint they back (and its object id): the key columns in
+ * order, included columns (all of a columnstore) by name, the columnstore order (SQL Server
+ * 2022), the filter (and whether there is one) and options.
  */
 function indexes(version: number): string {
     const list = (where: string, order: string, suffix?: string) => columnList(
@@ -150,11 +164,11 @@ function indexes(version: number): string {
     );
 
     return 'SELECT o.name AS [table], i.name AS [name], i.type_desc AS [type], i.is_unique AS [unique], ' +
-        'k.type AS [constraint], k.is_system_named AS [systemNamed], ' +
+        'k.type AS [constraint], k.is_system_named AS [systemNamed], k.object_id AS [constraintId], ' +
         `${list('ic.key_ordinal > 0', 'ic.key_ordinal', 'CASE WHEN ic.is_descending_key = 1 THEN \' DESC\' ELSE \'\' END')} AS [keys], ` +
         `${list('ic.is_included_column = 1', 'c.name')} AS [included], ` +
         `${version >= 16 ? list('ic.column_store_order_ordinal > 0', 'ic.column_store_order_ordinal') : 'NULL'} AS [order], ` +
-        'i.filter_definition AS [filter], i.ignore_dup_key AS [ignoreDupKey], i.allow_row_locks AS [rowLocks], ' +
+        'i.has_filter AS [hasFilter], i.filter_definition AS [filter], i.ignore_dup_key AS [ignoreDupKey], i.allow_row_locks AS [rowLocks], ' +
         `i.allow_page_locks AS [pageLocks], ${version >= 15 ? 'i.optimize_for_sequential_key' : '0'} AS [sequentialKey], i.is_disabled AS [disabled] ` +
         'FROM sys.indexes i JOIN sys.objects o ON o.object_id = i.object_id ' +
         'LEFT JOIN sys.key_constraints k ON k.parent_object_id = i.object_id AND k.unique_index_id = i.index_id ' +
@@ -199,7 +213,8 @@ const TYPES = 'SELECT t.name AS [name], TYPE_NAME(t.system_type_id) AS [type], t
  * `table` or `view` for the relation itself, `column.<name>`, `index.<name>`,
  * `constraint.<name>`, `trigger.<name>`, `routine.<name>`, `sequence.<name>`, `type.<name>`;
  * a column or parameter of a routine is `routine.<[name]>.column.<name>` or
- * `routine.<[name]>.parameter.<name>`.
+ * `routine.<[name]>.parameter.<name>`. `constraintId` is the object id of a commented
+ * constraint (the reader names one the server named by its definition).
  */
 const COMMENTS = 'SELECT CASE WHEN o.type IN (\'U\', \'V\') THEN o.name ELSE OBJECT_NAME(NULLIF(o.parent_object_id, 0)) END AS [table], ' +
     'CASE WHEN o.type IN (\'U\', \'V\') THEN CASE WHEN p.minor_id > 0 THEN \'column.\' + COL_NAME(o.object_id, p.minor_id) ' +
@@ -208,12 +223,13 @@ const COMMENTS = 'SELECT CASE WHEN o.type IN (\'U\', \'V\') THEN o.name ELSE OBJ
     'THEN \'routine.\' ELSE \'constraint.\' END + CASE WHEN p.class = 2 AND p.minor_id > 0 ' +
     'THEN QUOTENAME(o.name) + \'.parameter.\' + (SELECT a.name FROM sys.parameters a WHERE a.object_id = o.object_id AND a.parameter_id = p.minor_id) ' +
     'WHEN p.class = 1 AND p.minor_id > 0 THEN QUOTENAME(o.name) + \'.column.\' + COL_NAME(o.object_id, p.minor_id) ELSE o.name END END AS [name], ' +
-    'CAST(p.value AS nvarchar(max)) AS [definition] FROM sys.extended_properties p JOIN sys.objects o ON o.object_id = p.major_id ' +
+    'CAST(p.value AS nvarchar(max)) AS [definition], ' +
+    'CASE WHEN o.type IN (\'PK\', \'UQ\', \'F\', \'C\', \'D\') THEN o.object_id END AS [constraintId] FROM sys.extended_properties p JOIN sys.objects o ON o.object_id = p.major_id ' +
     `WHERE p.class IN (1, 2) AND p.name = 'MS_Description' AND ${own('o')} AND o.type <> 'SN' ` +
-    'UNION ALL SELECT o.name, \'index.\' + i.name, CAST(p.value AS nvarchar(max)) FROM sys.extended_properties p ' +
+    'UNION ALL SELECT o.name, \'index.\' + i.name, CAST(p.value AS nvarchar(max)), NULL FROM sys.extended_properties p ' +
     'JOIN sys.indexes i ON i.object_id = p.major_id AND i.index_id = p.minor_id JOIN sys.objects o ON o.object_id = i.object_id ' +
     `WHERE p.class = 7 AND p.name = 'MS_Description' AND ${own('o')} ` +
-    'UNION ALL SELECT NULL, \'type.\' + t.name, CAST(p.value AS nvarchar(max)) FROM sys.extended_properties p ' +
+    'UNION ALL SELECT NULL, \'type.\' + t.name, CAST(p.value AS nvarchar(max)), NULL FROM sys.extended_properties p ' +
     `JOIN sys.types t ON t.user_type_id = p.major_id WHERE p.class = 6 AND p.name = 'MS_Description' AND t.schema_id = ${SCHEMA}`;
 
 /**
@@ -224,6 +240,7 @@ export function buildMssqlStatements(schema: string, version: number) {
     const bound = (query: string): SnapshotStatement => ({ query, parameters: [schema] });
 
     return {
+        visibility: bound(VISIBILITY),
         unread: bound(UNREAD),
         tables: bound(TABLES),
         columns: bound(COLUMNS),

@@ -65,6 +65,31 @@ const SYSTEM_NAMED = [
     'CREATE TABLE p (id int PRIMARY KEY, u int UNIQUE, d int DEFAULT 1 CHECK (d > 0), e int CHECK (e > 0), x int REFERENCES p (id))',
     'CREATE TABLE q (id int PRIMARY KEY, p_id int FOREIGN KEY REFERENCES p (id), CHECK (id > p_id))',
 ];
+
+/**
+ * A comment on each constraint of table `q`, under the name the server generated: `value`
+ * reads the comment (`o`: the constraint's `sys.objects` row, `k`: its
+ * `sys.check_constraints` row, if any).
+ */
+function commentConstraints(value: string): string {
+    return 'DECLARE @t sysname, @k sysname, @c nvarchar(20); DECLARE k CURSOR FOR SELECT OBJECT_NAME(o.parent_object_id), o.name, ' +
+        `${value} FROM sys.objects o LEFT JOIN sys.check_constraints k ON k.object_id = o.object_id ` +
+        'WHERE o.type IN (\'PK\', \'UQ\', \'F\', \'C\', \'D\') AND o.parent_object_id = OBJECT_ID(\'q\'); ' +
+        'OPEN k; FETCH k INTO @t, @k, @c; WHILE @@FETCH_STATUS = 0 BEGIN EXEC sp_addextendedproperty @name = N\'MS_Description\', ' +
+        '@value = @c, @level0type = N\'SCHEMA\', @level0name = N\'dbo\', @level1type = N\'TABLE\', @level1name = @t, ' +
+        '@level2type = N\'CONSTRAINT\', @level2name = @k; FETCH k INTO @t, @k, @c; END; CLOSE k; DEALLOCATE k';
+}
+
+const TWO_CHECKS = 'CREATE TABLE q (a int CHECK (a > 0), b int CHECK (b > 0))';
+/**
+ * A table with 45 columns of 100 characters each, all included in an index: the list is longer
+ * than 4000 characters.
+ */
+const LONG_NAMES = Array.from({ length: 45 }, (_, i) => `c${String(i).padStart(2, '0')}${'x'.repeat(97)}`);
+const LONG_INDEX = [
+    `CREATE TABLE t (id int PRIMARY KEY, ${LONG_NAMES.map((name) => `${name} int`).join(', ')})`,
+    `CREATE INDEX t_all ON t (id) INCLUDE (${LONG_NAMES.join(', ')})`,
+];
 const COLUMN_SET = 'CREATE TABLE t (id int PRIMARY KEY, a int SPARSE NULL, cs xml COLUMN_SET FOR ALL_SPARSE_COLUMNS)';
 const DBO_NAME = 'CREATE TABLE t ([a dbo.b] int, CONSTRAINT c CHECK ([a dbo.b] > 0))';
 const ODD = [
@@ -85,6 +110,25 @@ export const MSSQL_PROBES: SnapshotProbe[] = [
         name: 'system-named constraints built twice',
         a: SYSTEM_NAMED,
         b: SYSTEM_NAMED,
+        equal: true,
+    },
+    {
+        name: 'comments on system-named constraints, object ids shifted',
+        a: [...SYSTEM_NAMED, commentConstraints('CONCAT(N\'on \', o.type)')],
+        b: ['CREATE TABLE z (a int CHECK (a > 0))', 'DROP TABLE z', ...SYSTEM_NAMED, commentConstraints('CONCAT(N\'on \', o.type)')],
+        equal: true,
+    },
+    // the same two comments, on the other check each
+    differ(
+        'comments on system-named checks swapped',
+        'comment',
+        [TWO_CHECKS, commentConstraints('CASE WHEN k.definition LIKE N\'%[[]a]%\' THEN N\'on a\' ELSE N\'on b\' END')],
+        [TWO_CHECKS, commentConstraints('CASE WHEN k.definition LIKE N\'%[[]a]%\' THEN N\'on b\' ELSE N\'on a\' END')],
+    ),
+    {
+        name: 'an index including many long column names',
+        a: LONG_INDEX,
+        b: LONG_INDEX,
         equal: true,
     },
     {
@@ -223,6 +267,17 @@ export const MSSQL_PROBES: SnapshotProbe[] = [
     {
         name: 'temporal history named by the server, object ids shifted',
         a: ['CREATE TABLE z (a int)', 'DROP TABLE z', `${TEMPORAL} WITH (SYSTEM_VERSIONING = ON)`],
+        b: [`${TEMPORAL} WITH (SYSTEM_VERSIONING = ON)`],
+        equal: true,
+    },
+    // the server adds a suffix when its name is taken: a table of that name exists while it names
+    {
+        name: 'temporal history named by the server with a suffix',
+        a: [
+            TEMPORAL,
+            'DECLARE @n nvarchar(200) = CONCAT(N\'dbo.MSSQL_TemporalHistoryFor_\', OBJECT_ID(N\'doc\')); ' +
+            'EXEC (N\'CREATE TABLE \' + @n + N\' (x int)\'); ALTER TABLE doc SET (SYSTEM_VERSIONING = ON); EXEC (N\'DROP TABLE \' + @n)',
+        ],
         b: [`${TEMPORAL} WITH (SYSTEM_VERSIONING = ON)`],
         equal: true,
     },

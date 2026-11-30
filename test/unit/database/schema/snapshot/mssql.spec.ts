@@ -33,7 +33,7 @@ function createQueryRunner(recorded: Recorded, version: number, log: string[]): 
                 throw new Error(`unexpected statement: ${query}`);
             }
 
-            return recorded[key] ?? [];
+            return recorded[key] ?? (key === 'visibility' ? [{ visible: 1 }] : []);
         },
     } as unknown as QueryRunner;
 }
@@ -85,6 +85,7 @@ function column(tableName: string, name: string, row: Row = {}): Row {
         seed: null,
         increment: null,
         identityNotForReplication: null,
+        isComputed: false,
         computed: null,
         persisted: null,
         sparse: false,
@@ -95,6 +96,7 @@ function column(tableName: string, name: string, row: Row = {}): Row {
         hidden: false,
         mask: null,
         default: null,
+        defaultId: null,
         defaultName: null,
         unpadded: 0,
         encryption: null,
@@ -113,9 +115,11 @@ function index(tableName: string, name: string, row: Row = {}): Row {
         unique: false,
         constraint: null,
         systemNamed: null,
+        constraintId: null,
         keys: '[a]',
         included: null,
         order: null,
+        hasFilter: false,
         filter: null,
         ignoreDupKey: false,
         rowLocks: true,
@@ -547,7 +551,96 @@ describe('database/schema/snapshot/mssql', () => {
         await expect(snapshot).rejects.toThrow(SchemaSnapshotError);
         await expect(snapshot).rejects.toThrow('synonym alias, partitioned table log');
         // nothing is read after the refusal
-        expect(log).toHaveLength(2);
+        expect(log).toHaveLength(3);
+    });
+
+    it.each([0, null])('refuses a user without VIEW DEFINITION on the schema (%s), before reading', async (visible) => {
+        const log: string[] = [];
+        const snapshot = read({ visibility: [{ visible }] }, 16, log);
+
+        await expect(snapshot).rejects.toThrow(SchemaSnapshotError);
+        await expect(snapshot).rejects.toThrow('VIEW DEFINITION on the schema app');
+        expect(log).toEqual([MSSQL_VERSION_STATEMENT.query, buildMssqlStatements('app', 16).visibility.query]);
+    });
+
+    it.each([
+        ['a computed column', { columns: [column('t', 'a', { isComputed: true, computed: null })] }, 'the column t.a'],
+        ['a default', { columns: [column('t', 'a', { defaultId: 7, default: null })] }, 'the column t.a'],
+        ['a check constraint', {
+            constraints: [{
+                table: 't',
+                name: 't_a',
+                id: 7,
+                hidden: 1,
+                definition: 'CHECK ()',
+            }],
+        }, 'a check constraint of t'],
+        ['a filtered index', { indexes: [index('t', 't_a', { hasFilter: true, filter: null })] }, 'the index t.t_a'],
+        ['a module', { modules: [module('V', 'v', null)] }, 'the text of v'],
+    ])('refuses %s whose definition is hidden', async (_, recorded, what) => {
+        const snapshot = read(recorded as Recorded);
+
+        await expect(snapshot).rejects.toThrow(SchemaSnapshotError);
+        await expect(snapshot).rejects.toThrow(what);
+    });
+
+    it('keys a comment on a constraint the server named by its definition', async () => {
+        const comment = (name: string, constraintId: number, definition: string) => ({
+            table: 't',
+            name,
+            definition,
+            constraintId,
+        });
+        const objects = await read({
+            columns: [column('t', 'd', { defaultId: 13, default: '((1))' })],
+            constraints: [
+                {
+                    table: 't',
+                    name: null,
+                    id: 11,
+                    hidden: 0,
+                    definition: 'CHECK (([d]>(0)))',
+                },
+                {
+                    table: 't',
+                    name: 't_e',
+                    id: 14,
+                    hidden: 0,
+                    definition: 'CHECK (([e]>(0)))',
+                },
+            ],
+            indexes: [index('t', 'PK__t__3213E83F36062480', {
+                type: 'CLUSTERED',
+                unique: true,
+                constraint: 'PK',
+                systemNamed: true,
+                constraintId: 12,
+                keys: '[id]',
+            })],
+            comments: [
+                comment('constraint.CK__t__d__5EBF139D', 11, 'positive'),
+                comment('constraint.PK__t__3213E83F36062480', 12, 'the key'),
+                comment('constraint.DF__t__d__5DCAEF64', 13, 'one'),
+                comment('constraint.t_e', 14, 'named'),
+            ],
+        });
+
+        expect(objects.filter((object) => object.kind === 'comment')).toEqual([
+            object('comment', 't', 'constraint.# CHECK (([d]>(0)))', 'positive'),
+            object('comment', 't', 'constraint.# PRIMARY KEY CLUSTERED ([id])', 'the key'),
+            object('comment', 't', 'constraint.# DEFAULT ((1)) FOR [d]', 'one'),
+            // a name the user gave is kept
+            object('comment', 't', 'constraint.t_e', 'named'),
+        ]);
+    });
+
+    it('aggregates column lists unbounded and knows a suffixed history table name', () => {
+        const statements = buildMssqlStatements('app', 16);
+
+        expect(statements.indexes.query).toContain('STRING_AGG(CAST(QUOTENAME(c.name) + ');
+        expect(statements.indexes.query).not.toContain('STRING_AGG(QUOTENAME');
+        expect(statements.constraints.query).not.toContain('STRING_AGG(QUOTENAME');
+        expect(statements.tables.query).toContain('h.name LIKE CONCAT(\'MSSQL[_]TemporalHistoryFor[_]\', t.object_id, \'[_]%\')');
     });
 
     it('refuses an encrypted module', async () => {

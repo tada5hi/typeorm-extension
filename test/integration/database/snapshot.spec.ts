@@ -694,6 +694,47 @@ describe.runIf(supportsSchemaSnapshot(driver))(`src/database/schema/snapshot (${
             expect(snapshot.objects).toContainEqual(expect.objectContaining({ kind: 'routine', name: 'touch' }));
         });
 
+        it('refuses a user who can not see every definition of the schema', async () => {
+            const login = 'snapshot_reader';
+            const password = 'Snapshot1!reader';
+            const inScope = (sql: string) => `EXEC ${SCOPE}.sys.sp_executesql N'${sql.replaceAll('\'', '\'\'')}'`;
+            const readAs = async () => {
+                const dataSource = new DataSource(createIntegrationDataSourceOptions([], {
+                    database: SCOPE,
+                    username: login,
+                    password,
+                }));
+
+                await dataSource.initialize();
+
+                try {
+                    return await getSchemaSnapshot(dataSource);
+                } finally {
+                    await dataSource.destroy();
+                }
+            };
+
+            const owner = await build(MSSQL_SCOPE, [
+                'CREATE TABLE t (a int, v AS (a + 1), CONSTRAINT t_a CHECK (a > 0))',
+                'CREATE TABLE hidden (b int)',
+            ]);
+
+            try {
+                await admin([`IF SUSER_ID('${login}') IS NOT NULL DROP LOGIN ${login}`, `CREATE LOGIN ${login} WITH PASSWORD = '${password}'`], false);
+                await admin([inScope(`CREATE USER ${login} FOR LOGIN ${login}`), inScope(`GRANT SELECT ON dbo.t TO ${login}`)], false);
+
+                // the catalogue shows t without its definitions and leaves out hidden
+                await expect(readAs()).rejects.toThrow(SchemaSnapshotError);
+                await expect(readAs()).rejects.toThrow('VIEW DEFINITION on the schema dbo');
+
+                await admin([inScope(`GRANT VIEW DEFINITION ON SCHEMA::dbo TO ${login}`)], false);
+
+                expect(compareSchemaSnapshots(owner, await readAs())).toEqual([]);
+            } finally {
+                await admin([...MSSQL_SCOPE.drop, `DROP LOGIN ${login}`], true);
+            }
+        });
+
         it('compares the collation of every column, also across database default collations', async () => {
             const a = await build(mssqlScope(undefined, 'Latin1_General_CS_AS'), ['CREATE TABLE t (a varchar(10))']);
             const b = await build(mssqlScope(undefined, 'SQL_Latin1_General_CP1_CI_AS'), ['CREATE TABLE t (a varchar(10))']);

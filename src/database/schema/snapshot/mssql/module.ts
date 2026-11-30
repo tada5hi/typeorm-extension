@@ -26,6 +26,7 @@ type ColumnRow = TypeRow & {
     seed: string | null,
     increment: string | null,
     identityNotForReplication: boolean | null,
+    isComputed: boolean,
     computed: string | null,
     persisted: boolean | null,
     sparse: boolean,
@@ -36,6 +37,7 @@ type ColumnRow = TypeRow & {
     hidden: boolean,
     mask: string | null,
     default: string | null,
+    defaultId: number | null,
     defaultName: string | null,
     encryption: number | null,
     xmlCollection: number,
@@ -72,9 +74,11 @@ type IndexRow = {
     unique: boolean,
     constraint: 'PK' | 'UQ' | null,
     systemNamed: boolean | null,
+    constraintId: number | null,
     keys: string | null,
     included: string | null,
     order: string | null,
+    hasFilter: boolean,
     filter: string | null,
     ignoreDupKey: boolean,
     rowLocks: boolean,
@@ -118,7 +122,8 @@ function quote(name: string): string {
 
 /**
  * The name standing in for a history table the server named after the object id of its table
- * (`MSSQL_TemporalHistoryFor_<object id>`): `#history(<table name>)`, so that the same DDL
+ * (`MSSQL_TemporalHistoryFor_<object id>`, with a suffix `_<suffix>` when that name was taken):
+ * `#history(<table name>)`, so that the same DDL
  * compares equal whatever ids the databases hand out. No table of the schema can be named so
  * (a name starting with `#` is a temporary table's).
  */
@@ -157,9 +162,19 @@ function assertUnbound(row: { rule: number, boundDefault: number }, what: string
 }
 
 /**
+ * Refuse a definition the catalogue has, but hides from the user (`VIEW DEFINITION`): it reads
+ * as NULL, as if there were none.
+ */
+function assertVisible(hidden: unknown, kind: SchemaSnapshotObjectKind, what: string) {
+    if (hidden) {
+        throw SchemaSnapshotError.notReadable(kind, `the definition of ${what} is not visible to the user`);
+    }
+}
+
+/**
  * A column without its name: type (or computation), collation, flags, identity, nullability
  * and default constraint (with its name when the user gave one). Encrypted, ledger and typed
- * xml columns are refused.
+ * xml columns are refused, as is a computation or default whose text is hidden.
  */
 function columnOf(row: ColumnRow): SchemaSnapshotObject {
     const what = `the column ${row.table}.${row.name}`;
@@ -169,6 +184,8 @@ function columnOf(row: ColumnRow): SchemaSnapshotObject {
     if (row.encryption !== null || row.xmlCollection !== 0 || row.generatedAlways > 2) {
         throw SchemaSnapshotError.notReadable('column', `${what} is encrypted, a typed xml or a ledger column`);
     }
+
+    assertVisible((row.isComputed && row.computed === null) || (row.defaultId !== null && row.default === null), 'column', what);
 
     return {
         kind: 'column',
@@ -199,9 +216,11 @@ function columnOf(row: ColumnRow): SchemaSnapshotObject {
 /**
  * A primary key or unique constraint (named `#` when the server named it), or an index: kind,
  * key columns, included columns (a columnstore's columns), columnstore order, filter and the
- * options which are not the default.
+ * options which are not the default. A filter whose text is hidden is refused.
  */
 function indexOf(row: IndexRow): SchemaSnapshotObject {
+    assertVisible(row.hasFilter && row.filter === null, 'index', `the index ${row.table}.${row.name}`);
+
     const columnstore = row.type.endsWith('COLUMNSTORE');
     const head = row.constraint ?
         `${row.constraint === 'PK' ? 'PRIMARY KEY' : 'UNIQUE'} ${row.type}` :
@@ -272,9 +291,11 @@ function moduleOf(row: Row): SchemaSnapshotObject {
  * - sequences without their current value, alias types;
  * - `MS_Description` comments, named like those of postgres (see the comments statement).
  *
- * A constraint the server named (`is_system_named`) is named `#`. Statistics are no part of
- * the structure and not read. A schema holding an object of a kind not read (see the unread
- * statement) is refused, as is an encrypted module. The frame strips the own qualifier from
+ * A constraint the server named (`is_system_named`) is named `#`, a comment on it
+ * `constraint.# <definition>` (a default: `DEFAULT <expression> FOR <column>`). Statistics are
+ * no part of the structure and not read. A schema holding an object of a kind not read (see the
+ * unread statement) is refused, as is an encrypted module, a session without `VIEW DEFINITION`
+ * on the schema and a definition hidden from the user. The frame strips the own qualifier from
  * every definition but a comment.
  */
 export const readMssqlSnapshot: SnapshotReader = async (context) => {
@@ -287,6 +308,12 @@ export const readMssqlSnapshot: SnapshotReader = async (context) => {
     }
 
     const statements = buildMssqlStatements(context.schema, version);
+    const [{ visible }] = await query<{ visible: number | null }>(statements.visibility);
+
+    if (visible !== 1) {
+        throw SchemaSnapshotError.notReadable('schema', `the user lacks VIEW DEFINITION on the schema ${context.schema}, ` +
+            'so the catalogue hides objects and definitions');
+    }
 
     assertNothingUnread(await query(statements.unread));
 
@@ -314,11 +341,45 @@ export const readMssqlSnapshot: SnapshotReader = async (context) => {
         }
     };
 
-    objects.push(...tables.filter((row) => kept(row.name)).map(tableOf));
-    objects.push(...(await query<ColumnRow>(statements.columns)).filter((row) => kept(row.table)).map(columnOf));
+    // the definition of each constraint the server named, by object id: a comment on it is keyed so
+    const generated = new Map<unknown, string>();
 
-    add('constraint', await query(statements.constraints));
-    objects.push(...(await query<IndexRow>(statements.indexes)).filter((row) => kept(row.table)).map(indexOf));
+    objects.push(...tables.filter((row) => kept(row.name)).map(tableOf));
+
+    for (const row of await query<ColumnRow>(statements.columns)) {
+        if (row.defaultId !== null && row.defaultName === null) {
+            generated.set(row.defaultId, `DEFAULT ${row.default} FOR ${quote(row.name)}`);
+        }
+
+        if (kept(row.table)) {
+            objects.push(columnOf(row));
+        }
+    }
+
+    const constraints = await query(statements.constraints);
+
+    for (const row of constraints) {
+        assertVisible(row.hidden, 'constraint', `a check constraint of ${row.table}`);
+
+        if (row.name === null) {
+            generated.set(row.id, row.definition as string);
+        }
+    }
+
+    add('constraint', constraints);
+
+    for (const row of await query<IndexRow>(statements.indexes)) {
+        const object = indexOf(row);
+
+        if (row.constraint && row.systemNamed) {
+            generated.set(row.constraintId, object.definition);
+        }
+
+        if (kept(row.table)) {
+            objects.push(object);
+        }
+    }
+
     // a view goes when it is named, a trigger with its table or view
     objects.push(...(await query(statements.modules))
         .filter((row) => kindOf(row) === 'routine' || kept(kindOf(row) === 'view' ? row.name : row.table))
@@ -337,7 +398,10 @@ export const readMssqlSnapshot: SnapshotReader = async (context) => {
         });
     }
 
-    add('comment', await query(statements.comments));
+    // a comment on a constraint the server named goes by the constraint's definition
+    add('comment', (await query(statements.comments)).map((row) => (generated.has(row.constraintId) ?
+        { ...row, name: `constraint.# ${generated.get(row.constraintId)}` } :
+        row)));
 
     // the history table itself, and what belongs to it (its index and that index's comment are
     // named after it)
