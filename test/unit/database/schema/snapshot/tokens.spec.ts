@@ -142,6 +142,20 @@ describe('database/schema/snapshot/tokens', () => {
         expect(texts('a /*M!100301 b */', 'mysql')).toEqual(['word:a', 'other: ', 'comment:/*M!100301 b */']);
     });
 
+    it('reads a word of any script as one token', () => {
+        expect(texts('éapp.t', 'mysql')).toEqual(['word:éapp', 'other:.', 'word:t']);
+        expect(texts('ü_1$x', 'postgres')).toEqual(['word:ü_1$x']);
+        // a combining mark and a letter outside the basic plane stay in the word
+        expect(texts('e\u0301app 𝒜b', 'oracle')).toEqual(['word:e\u0301app', 'other: ', 'word:𝒜b']);
+    });
+
+    it('ends a mysql word at a hash comment, but keeps a hash in a name elsewhere', () => {
+        expect(texts('1#c\n+2', 'mysql')).toEqual(['word:1', 'comment:#c\n', 'other:+', 'word:2']);
+        expect(texts('a#b', 'mariadb')).toEqual(['word:a', 'comment:#b']);
+        expect(texts('#t.a#b', 'mssql')).toEqual(['word:#t', 'other:.', 'word:a#b']);
+        expect(texts('a#b', 'oracle')).toEqual(['word:a#b']);
+    });
+
     it('decodes a quoted name', () => {
         expect(decodeSnapshotName({ kind: 'identifier', text: '[a]]b]' })).toBe('a]b');
         expect(decodeSnapshotName({ kind: 'identifier', text: '"a""b"' })).toBe('a"b');

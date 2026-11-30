@@ -178,6 +178,8 @@ export const MYSQL_COMMON_PROBES: SnapshotProbe[] = [
         ],
         ['CREATE FUNCTION f() RETURNS TEXT DETERMINISTIC RETURN \'a\' || \'b\''],
     ),
+    // `#` starts a comment, also right after a number: 1 + 2 against 1
+    differ('hash comment after a number', 'routine', ['CREATE PROCEDURE p() SELECT 1#c\n+2'], ['CREATE PROCEDURE p() SELECT 1#c +2\n']),
 ];
 
 export const MYSQL_PROBES: SnapshotProbe[] = [

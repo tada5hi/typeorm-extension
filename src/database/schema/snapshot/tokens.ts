@@ -26,6 +26,23 @@ function quotesOf(type: DataSourceOptions['type']): Record<string, string> {
 }
 
 /**
+ * A word: letters and digits of any script, `_`, `$`, `@` and `#`; on mysql and mariadb a `#`
+ * starts a comment, so it ends the word there.
+ */
+function wordPattern(type: DataSourceOptions['type']): RegExp {
+    return type === 'mysql' || type === 'mariadb' ? /[\p{L}\p{M}\p{N}_$@]+/uy : /[\p{L}\p{M}\p{N}_$@#]+/uy;
+}
+
+/**
+ * The index after a word starting at `start`, or -1 when none starts there.
+ */
+function scanWord(text: string, start: number, pattern: RegExp): number {
+    pattern.lastIndex = start;
+
+    return pattern.test(text) ? pattern.lastIndex : -1;
+}
+
+/**
  * The index after a quoted run starting at `start` (the opening quote), or -1 when it does not
  * end. A doubled closing quote is part of the run; `backslash` lets a backslash escape the next
  * character (a cockroachdb `e'...'` literal, a mysql or mariadb literal).
@@ -144,6 +161,7 @@ export function tokenizeSnapshotExpression(text: string, type: DataSourceOptions
     const quotes = quotesOf(type);
     const dollar = type === 'postgres' || type === 'cockroachdb';
     const backslash = type === 'mysql' || type === 'mariadb';
+    const word = wordPattern(type);
     const tokens: SnapshotToken[] = [];
     let i = 0;
 
@@ -155,6 +173,7 @@ export function tokenizeSnapshotExpression(text: string, type: DataSourceOptions
         const prefix = prefixed ? previous.text.toLowerCase() : '';
         const dollarEnd = dollar && char === '$' ? scanDollar(text, i) : undefined;
         const commentEnd = scanComment(text, i, type);
+        const wordEnd = scanWord(text, i, word);
 
         if (commentEnd !== undefined) {
             if (commentEnd === -1) {
@@ -204,11 +223,9 @@ export function tokenizeSnapshotExpression(text: string, type: DataSourceOptions
 
             tokens.push({ kind: 'identifier', text: text.slice(i, end) });
             i = end;
-        } else if (/[\w$#@]/.test(char)) {
-            const match = /^[\w$#@]+/.exec(text.slice(i)) as RegExpExecArray;
-
-            tokens.push({ kind: 'word', text: match[0] });
-            i += match[0].length;
+        } else if (wordEnd !== -1) {
+            tokens.push({ kind: 'word', text: text.slice(i, wordEnd) });
+            i = wordEnd;
         } else {
             tokens.push({ kind: 'other', text: char });
             i++;
