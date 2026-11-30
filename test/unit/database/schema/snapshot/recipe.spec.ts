@@ -9,7 +9,7 @@ import {
     expect,
     it,
 } from 'vitest';
-import { compareSchemaSnapshots } from '../../../../../src';
+import { assertSchemaSnapshotsEqual, compareSchemaSnapshots } from '../../../../../src';
 import { GadgetBaseline1710000000003 } from '../../../../data/typeorm/migration-baseline/snapshot/baseline';
 import { GadgetBaselineWithoutIndex1710000000003 } from '../../../../data/typeorm/migration-baseline/snapshot/baseline-without-index';
 import {
@@ -62,7 +62,10 @@ describe('database/schema/snapshot (baseline recipe)', () => {
 
         await reset();
 
-        expect(compareSchemaSnapshots(expected, await snapshotGadgetInstall(open, GadgetBaseline1710000000003))).toEqual([]);
+        const actual = await snapshotGadgetInstall(open, GadgetBaseline1710000000003);
+
+        expect(compareSchemaSnapshots(expected, actual)).toEqual([]);
+        expect(() => assertSchemaSnapshotsEqual(expected, actual)).not.toThrow();
     });
 
     it('reports a hand-written index missing from the baseline', async () => {
