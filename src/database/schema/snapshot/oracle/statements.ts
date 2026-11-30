@@ -67,6 +67,13 @@ const GENERATED = 'SELECT constraint_name AS "name" FROM user_constraints WHERE 
     'UNION ALL SELECT NVL(subobject_name, object_name) FROM user_objects WHERE generated = \'Y\'';
 
 /**
+ * The generated names (see `GENERATED`) a user also gave to a column or an object of their own:
+ * the scrub of generated names can not tell the two apart.
+ */
+const AMBIGUOUS = `SELECT DISTINCT g."name" FROM (${GENERATED}) g WHERE g."name" IN (SELECT column_name FROM user_tab_cols ` +
+    'UNION ALL SELECT object_name FROM user_objects WHERE generated = \'N\')';
+
+/**
  * Tables with their definition; the secondary tables of a domain index (`DR$...`) are part of
  * the index.
  */
@@ -123,6 +130,7 @@ export const ORACLE_STATEMENTS = {
     reset: RESET,
     unread: UNREAD,
     generated: GENERATED,
+    ambiguous: AMBIGUOUS,
     tables: TABLES,
     indexes: INDEXES,
     definitions: DEFINITIONS,
