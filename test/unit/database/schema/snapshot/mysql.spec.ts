@@ -235,21 +235,24 @@ describe('database/schema/snapshot/mysql', () => {
                     'SQL Original Statement': 'CREATE DEFINER=`root`@`%` TRIGGER tr BEFORE INSERT ON t\n  FOR EACH ROW SET NEW.id = 1;',
                     sql_mode: MODE,
                     collation_connection: 'utf8mb4_unicode_ci',
+                    'Database Collation': 'utf8mb4_bin',
                 },
                 'SHOW CREATE PROCEDURE `pr`': {
                     'Create Procedure': 'CREATE DEFINER=`app`@`localhost` PROCEDURE `pr`()\nSELECT \'a  b\';',
                     sql_mode: MODE,
                     collation_connection: 'utf8mb4_unicode_ci',
+                    'Database Collation': 'utf8mb4_bin',
                 },
                 'SHOW CREATE FUNCTION `fn`': {
                     'Create Function': 'CREATE DEFINER=`role` FUNCTION `fn`(x INT) RETURNS int\n    DETERMINISTIC\nRETURN x + 1',
                     sql_mode: MODE,
                     collation_connection: 'utf8mb4_unicode_ci',
+                    'Database Collation': 'utf8mb4_bin',
                 },
             },
         });
 
-        const tail = `[sql_mode=${MODE}; collation_connection=utf8mb4_unicode_ci]`;
+        const tail = `[sql_mode=${MODE}; collation_connection=utf8mb4_unicode_ci; database_collation=utf8mb4_bin]`;
 
         expect(objects).toEqual([
             object('table', null, 't', 'ENGINE=InnoDB'),
@@ -316,12 +319,13 @@ describe('database/schema/snapshot/mysql', () => {
                     'Create Procedure': 'CREATE DEFINER=`root`@`%` PROCEDURE `legacy`() SELECT 1',
                     sql_mode: MODE,
                     collation_connection: 'utf8mb4_unicode_ci',
+                    'Database Collation': 'utf8mb4_bin',
                 },
             },
         });
 
         expect(objects).toEqual([
-            object('routine', null, 'legacy', `CREATE PROCEDURE \`legacy\`() SELECT 1 [sql_mode=${MODE}; collation_connection=utf8mb4_unicode_ci]`),
+            object('routine', null, 'legacy', `CREATE PROCEDURE \`legacy\`() SELECT 1 [sql_mode=${MODE}; collation_connection=utf8mb4_unicode_ci; database_collation=utf8mb4_bin]`),
         ]);
     });
 
@@ -350,7 +354,8 @@ describe('database/schema/snapshot/mysql', () => {
         ['TRIGGER', 'SQL Original Statement', { table: 't', order: 1 }],
         ['PROCEDURE', 'Create Procedure', {}],
         ['FUNCTION', 'Create Function', {}],
-    ])('refuses a %s created under NO_BACKSLASH_ESCAPES', async (type, column, row) => {
+    ].flatMap(([type, column, row]) => ['NO_BACKSLASH_ESCAPES', 'ANSI_QUOTES']
+        .map((mode) => [type, mode, column, row] as [string, string, string, Row])))('refuses a %s created under %s', async (type, mode, column, row) => {
         const objects = read({
             objects: [{
                 type,
@@ -359,15 +364,48 @@ describe('database/schema/snapshot/mysql', () => {
             }],
             shows: {
                 [`SHOW CREATE ${type} \`x\``]: {
-                    [column]: `CREATE ${type} x SELECT 'a\\', '  b'`,
-                    sql_mode: 'STRICT_TRANS_TABLES,NO_BACKSLASH_ESCAPES',
+                    [column]: `CREATE ${type} x SELECT 'a\\', "app"."t"`,
+                    sql_mode: `STRICT_TRANS_TABLES,${mode}`,
                     collation_connection: 'utf8mb4_unicode_ci',
+                    'Database Collation': 'utf8mb4_bin',
                 },
             },
         });
 
         await expect(objects).rejects.toThrow(SchemaSnapshotError);
-        await expect(objects).rejects.toThrow('NO_BACKSLASH_ESCAPES');
+        await expect(objects).rejects.toThrow(mode);
+    });
+
+    it('compares the database collation a trigger or routine was created under', async () => {
+        const readWith = (collation: string) => read({
+            objects: [{ type: 'PROCEDURE', name: 'p' }],
+            shows: {
+                'SHOW CREATE PROCEDURE `p`': {
+                    'Create Procedure': 'CREATE PROCEDURE `p`(IN x VARCHAR(10)) SELECT x',
+                    sql_mode: MODE,
+                    collation_connection: 'utf8mb4_unicode_ci',
+                    'Database Collation': collation,
+                },
+            },
+        });
+
+        expect(await readWith('utf8mb4_bin')).not.toEqual(await readWith('utf8mb4_0900_ai_ci'));
+    });
+
+    it.each([
+        ['TABLE', 'Create Table', 'CREATE TEMPORARY TABLE `t` (\n  `b` int\n) ENGINE=InnoDB'],
+        ['SEQUENCE', 'Create Table', 'CREATE TEMPORARY SEQUENCE `t` start with 1 minvalue 1 maxvalue 9 increment by 1 cache 1 nocycle ENGINE=InnoDB'],
+    ])('refuses a temporary %s shadowing a permanent one, and drops nothing', async (type, column, text) => {
+        const log: string[] = [];
+        const objects = read({
+            type: 'mariadb',
+            objects: [{ type, name: 't' }],
+            shows: { [`SHOW CREATE ${type} \`t\``]: { [column]: text } },
+        }, log);
+
+        await expect(objects).rejects.toThrow(SchemaSnapshotError);
+        await expect(objects).rejects.toThrow('temporary');
+        expect(log.filter((query) => /\bDROP\b/i.test(query))).toEqual([]);
     });
 
     it('refuses a mysql session hiding generated invisible primary keys', async () => {

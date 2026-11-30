@@ -602,6 +602,25 @@ describe.runIf(supportsSchemaSnapshot(driver))(`src/database/schema/snapshot (${
             await expect(read).rejects.toThrow('show_gipk_in_create_table_and_information_schema');
         });
 
+        it('refuses a temporary table shadowing a permanent one', async () => {
+            const read = build(MYSQL_SCOPE, ['CREATE TABLE t (a INT)', 'CREATE TEMPORARY TABLE t (b INT)']);
+
+            await expect(read).rejects.toThrow(SchemaSnapshotError);
+            await expect(read).rejects.toThrow('a temporary table of the session shadows t');
+        });
+
+        it('refuses a routine created under ANSI_QUOTES', async () => {
+            const read = build(MYSQL_SCOPE, [
+                'CREATE TABLE t (a INT)',
+                'SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, \',ANSI_QUOTES\')',
+                'CREATE PROCEDURE p() SELECT a FROM "snapshot_probe"."t"',
+                'SET SESSION sql_mode = DEFAULT',
+            ]);
+
+            await expect(read).rejects.toThrow(SchemaSnapshotError);
+            await expect(read).rejects.toThrow('ANSI_QUOTES');
+        });
+
         it('refuses a session quoting names with double quotes', async () => {
             const read = build(MYSQL_SCOPE, [
                 'CREATE TABLE t (a INT)',

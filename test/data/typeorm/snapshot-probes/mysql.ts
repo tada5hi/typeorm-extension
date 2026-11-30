@@ -180,6 +180,13 @@ export const MYSQL_COMMON_PROBES: SnapshotProbe[] = [
     ),
     // `#` starts a comment, also right after a number: 1 + 2 against 1
     differ('hash comment after a number', 'routine', ['CREATE PROCEDURE p() SELECT 1#c\n+2'], ['CREATE PROCEDURE p() SELECT 1#c +2\n']),
+    // a parameter takes the collation of the database at creation
+    differ(
+        'routine database collation',
+        'routine',
+        ['ALTER DATABASE snapshot_probe CHARACTER SET utf8mb4 COLLATE utf8mb4_bin', 'CREATE PROCEDURE p(IN x VARCHAR(10)) SELECT x'],
+        ['ALTER DATABASE snapshot_probe CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci', 'CREATE PROCEDURE p(IN x VARCHAR(10)) SELECT x'],
+    ),
 ];
 
 export const MYSQL_PROBES: SnapshotProbe[] = [

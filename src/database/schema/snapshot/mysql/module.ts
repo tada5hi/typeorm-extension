@@ -88,12 +88,24 @@ function unwrap(text: string, type: Type): string {
 }
 
 /**
+ * Refuse the definition of a temporary table or sequence: one of the session shadows the
+ * permanent object of the same name, which the catalogue lists, in `SHOW CREATE`.
+ */
+function assertPermanent(name: string, text: string, kind: SchemaSnapshotObjectKind) {
+    if (/^\s*CREATE\s+TEMPORARY\b/i.test(text)) {
+        throw SchemaSnapshotError.notReadable(kind, `a temporary ${kind} of the session shadows ${name}`);
+    }
+}
+
+/**
  * A table read from `SHOW CREATE TABLE`: the table object holds the options after the column
  * list (`AUTO_INCREMENT=n` removed) and its periods, each column its line without the name,
  * the primary key (`PRIMARY`) and each constraint (`CONSTRAINT name ...`, foreign key or check)
  * a constraint, each key (`[UNIQUE | FULLTEXT | SPATIAL | ...] KEY name ...`) an index.
  */
 function tableOf(name: string, text: string, type: Type): SchemaSnapshotObject[] {
+    assertPermanent(name, text, 'table');
+
     const tokens = readTokens(unwrap(text, type), type, 'table');
     const [open, close] = findParenthesized(tokens);
 
@@ -206,14 +218,16 @@ async function isGipkShown(context: SnapshotReadContext): Promise<boolean> {
  * - tables (see `tableOf`), comments inline (`COMMENT '...'`);
  * - views, triggers (on their table, with their `action_order`), procedures and functions
  *   (named by their name), without the definer. Triggers and routines run with the `sql_mode`
- *   and `collation_connection` of the session which created them, views with its
- *   `collation_connection`: both change what the body means, so both are compared;
+ *   and `collation_connection` of the session which created them and the database collation
+ *   of that time, views with its `collation_connection`: each changes what the body means, so
+ *   each is compared;
  * - mariadb sequences (the statement holds no current value).
  *
  * Events, mariadb packages and mysql JavaScript libraries refuse the snapshot, as does a
  * session whose sql mode makes `SHOW CREATE` quote names with `"` or leave options out, a
- * session or a trigger or routine under `NO_BACKSLASH_ESCAPES`, and a server lacking a
- * catalogue column the listing reads. The frame strips the own database
+ * session or a trigger or routine under `NO_BACKSLASH_ESCAPES` (a trigger or routine under
+ * `ANSI_QUOTES` too), a temporary table or sequence of the session shadowing a permanent one,
+ * and a server lacking a catalogue column the listing reads. The frame strips the own database
  * qualifier. Everything of an excluded table goes with it.
  */
 export const readMysqlSnapshot: SnapshotReader = async (context: SnapshotReadContext) => {
@@ -281,6 +295,7 @@ export const readMysqlSnapshot: SnapshotReader = async (context: SnapshotReadCon
         if (kind === 'table') {
             objects.push(...tableOf(name, text, type));
         } else if (kind === 'sequence') {
+            assertPermanent(name, text, kind);
             objects.push({
                 kind,
                 table,
@@ -288,16 +303,20 @@ export const readMysqlSnapshot: SnapshotReader = async (context: SnapshotReadCon
                 definition: textOf(readTokens(text, type, kind), type),
             });
         } else {
-            // the body is read with backslash escapes: one written without them can be misread
-            if (kind !== 'view' && /\bNO_BACKSLASH_ESCAPES\b/.test(String(show.sql_mode))) {
-                throw SchemaSnapshotError.notReadable(kind, `the ${row.type} ${name} was created under NO_BACKSLASH_ESCAPES, ` +
-                    'whose literals the snapshot can not read for sure');
+            // the body is read with backslash escapes and backtick-quoted names: one written
+            // without them can be misread
+            const mode = /\b(?:NO_BACKSLASH_ESCAPES|ANSI_QUOTES)\b/.exec(String(show.sql_mode));
+
+            if (kind !== 'view' && mode) {
+                throw SchemaSnapshotError.notReadable(kind, `the ${row.type} ${name} was created under ${mode[0]}, ` +
+                    'whose literals and names the snapshot can not read for sure');
             }
 
             const order = kind === 'trigger' ? `[action_order=${row.order}]` : '';
             const settings = kind === 'view' ?
                 `[collation_connection=${show.collation_connection}]` :
-                `[sql_mode=${show.sql_mode}; collation_connection=${show.collation_connection}]`;
+                `[sql_mode=${show.sql_mode}; collation_connection=${show.collation_connection}; ` +
+                `database_collation=${show['Database Collation']}]`;
 
             objects.push({
                 kind,
