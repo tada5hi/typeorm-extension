@@ -195,6 +195,29 @@ describe('database/schema/snapshot', () => {
         ]);
     });
 
+    it('leaves the text of a comment as written', async () => {
+        const queryRunner = {
+            connection: { options: { type: 'postgres', schema: 'app' } },
+            async query(sql: string) {
+                return sql === 'SHOW search_path' ? [{ search_path: 'public' }] : [];
+            },
+        } as unknown as QueryRunner;
+        const dataSource = new DataSource({ type: 'postgres', schema: 'app' });
+
+        Object.defineProperty(dataSource, 'isInitialized', { value: true });
+
+        register('postgres', async () => [{
+            kind: 'comment',
+            table: 't',
+            name: 'table',
+            definition: 'see app.t',
+        }]);
+
+        const snapshot = await getSchemaSnapshot(dataSource, { queryRunner });
+
+        expect(snapshot.objects[0].definition).toBe('see app.t');
+    });
+
     it('uses a given query runner without releasing it', async () => {
         const contexts = register('better-sqlite3');
         const dataSource = new DataSource(optionsOf(databaseFile()));

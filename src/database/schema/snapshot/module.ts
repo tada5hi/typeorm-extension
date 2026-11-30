@@ -35,8 +35,9 @@ async function readSnapshot(
     });
 
     return {
-        // better-sqlite3 keeps the text as written: a `main.` there is the user's own
-        objects: sortSnapshotObjects(options.type === 'better-sqlite3' ? objects : objects.map((object) => ({
+        // better-sqlite3 keeps the text as written: a `main.` there is the user's own; a comment
+        // is free text, not an expression
+        objects: sortSnapshotObjects(objects.map((object) => (options.type === 'better-sqlite3' || object.kind === 'comment' ? object : {
             ...object,
             definition: stripSnapshotOwnQualifier(object.definition, schema, options.type),
         }))),
@@ -58,8 +59,8 @@ async function cleanUp(step: () => Promise<void>, failed: boolean): Promise<void
 
 /**
  * Read a normalized description of the database schema: every table, column, index,
- * constraint, comment, view, trigger, routine, sequence, user-defined type and extension, as
- * the database's own catalogue defines it. Nothing is written: a data source built from options
+ * constraint, comment, view, trigger, rule, policy, routine, sequence, user-defined type,
+ * collation and extension, as the database's own catalogue defines it. Nothing is written: a data source built from options
  * has `synchronize`, `migrationsRun` and `dropSchema` disabled, and an uninitialized DataSource
  * with any of them enabled is inspected through an own instance (see `getSchemaDrift`). The
  * migrations and metadata tables are left out, with everything that belongs to them.
