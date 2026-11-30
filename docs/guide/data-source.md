@@ -133,7 +133,7 @@ DB_ENTITIES=dist/database/entities/*.js
 | `DB_MIGRATIONS_TABLE_NAME`    | `TYPEORM_MIGRATIONS_TABLE_NAME`    | `migrationsTableName`                                   | string                                          |
 | `DB_METADATA_TABLE_NAME`      | `TYPEORM_METADATA_TABLE_NAME`      | `metadataTableName`                                     | string                                          |
 | `DB_ENTITY_PREFIX`            | `TYPEORM_ENTITY_PREFIX`            | `entityPrefix`                                          | string                                          |
-| `DB_LOGGING`                  | `TYPEORM_LOGGING`                  | `logging`                                               | bool, `all` or list                             |
+| `DB_LOGGING`                  | `TYPEORM_LOGGING`                  | `logging`                                               | bool, `all` or list of log levels               |
 | `DB_LOGGER`                   | `TYPEORM_LOGGER`                   | `logger`                                                | string                                          |
 | `DB_MAX_QUERY_EXECUTION_TIME` | `TYPEORM_MAX_QUERY_EXECUTION_TIME` | `maxQueryExecutionTime`                                 | int                                             |
 | `DB_CACHE`                    | `TYPEORM_CACHE`                    | `cache`                                                 | bool, `redis`, `ioredis`, `ioredis/cluster` or `database` |
@@ -150,7 +150,9 @@ A list is comma separated. A comma inside a brace group or a character class (`[
 `DB_SEEDS=src/database/seeds/**/*{.ts,.js}` is one entry. An escaped brace (`\{`) is a literal character. A bool is
 `true`, `t` or `1`, or `false`, `f` or `0`, in any case and with surrounding spaces ignored (`TRUE`, ` true`); any other
 value counts as unset. An int is plain decimal notation (`5432`); `5432abc`, `0x10` or `1e3` count as unset. A JSON
-value that does not parse throws when the environment is read.
+value that does not parse throws when the environment is read. A `DB_LOGGING` list takes typeorm's log levels
+(`query`, `schema`, `error`, `warn`, `info`, `log`, `migration`); a list with any other entry (`query,eror`) counts as
+unset, so the file's `logging` stays in effect.
 
 When both a variable and its alias are set, the variable wins, even when its value does not parse: `DB_PORT=abc`
 leaves `port` unset rather than falling back to `TYPEORM_PORT`.

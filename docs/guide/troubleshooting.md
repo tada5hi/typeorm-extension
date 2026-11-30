@@ -47,6 +47,10 @@ See [Discovery](./data-source#discovery).
 **Cause:** Node's type stripping does not support decorators such as `@Entity()`, so plain Node cannot load your
 entity files.
 
+A data source, seed or factory file may get past this error, since the library retries such a file with a fallback
+transpiler. It then fails later, when an entity is created, with `Decorating class property failed. Please ensure that
+transform-class-properties is enabled and runs after the decorators transform.` The cause and the fix are the same.
+
 **Fix:** run the CLI with `tsx` (`tsx ./node_modules/typeorm-extension/bin/cli.mjs ...`), or run it against your build.
 
 See [CLI](./cli).

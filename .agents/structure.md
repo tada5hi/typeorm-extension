@@ -54,7 +54,7 @@ typeorm-extension/
 │       └── path-resolver/      # createPathResolver — owns the JIT-vs-compiled path rewrite decision
 ├── test/
 │   ├── vitest.config.ts        # root is repo root; suites under test/unit/
-│   ├── vitest.setup.ts         # locter setModuleLoader bridge into vitest's module graph
+│   ├── vitest.setup.ts         # locter setModuleReader bridge into vitest's module graph
 │   ├── data/                   # Shared fixtures
 │   │   ├── entity/             # User, Role TypeORM entities
 │   │   ├── factory/            # Faker factories for the fixtures
