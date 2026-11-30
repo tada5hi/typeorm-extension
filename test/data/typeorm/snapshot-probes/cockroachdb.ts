@@ -88,6 +88,7 @@ export const COCKROACHDB_PROBES: SnapshotProbe[] = [
     differ('odd names: a comment on another column', [...ODD.slice(0, 2), 'COMMENT ON COLUMN "My ""T"" x"."Col 1" IS \'odd\''], ODD),
     differ('implicit vs explicit primary key', ['CREATE TABLE t (a INT)'], ['CREATE TABLE t (a INT PRIMARY KEY)']),
     differ('implicit primary key vs a hidden rowid column', ['CREATE TABLE t (a INT)'], ['CREATE TABLE t (a INT, rowid INT NOT VISIBLE)']),
+    differ('renamed implicit key column', [T, 'ALTER TABLE t RENAME COLUMN rowid TO x'], [T]),
     differ('column type', ['CREATE TABLE t (a INT)'], ['CREATE TABLE t (a INT4)']),
     differ('column length', ['CREATE TABLE t (a VARCHAR(10))'], ['CREATE TABLE t (a VARCHAR(20))']),
     differ('column nullability', ['CREATE TABLE t (a INT NOT NULL)'], ['CREATE TABLE t (a INT)']),
@@ -233,3 +234,12 @@ export const COCKROACHDB_PROBES: SnapshotProbe[] = [
         [T, 'COMMENT ON TABLE t IS \'see t\''],
     ),
 ];
+
+/**
+ * Triggers v24.3 can not show (`SHOW CREATE TRIGGER` finds no name which needs quotes): a
+ * snapshot of a schema holding one is refused.
+ */
+export const COCKROACHDB_UNREAD_TRIGGERS: { name: string, statements: string[] }[] = ['"a b"', '"Upper"'].map((name) => ({
+    name,
+    statements: [T, BUMP, `CREATE TRIGGER ${name} BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION bump()`],
+}));

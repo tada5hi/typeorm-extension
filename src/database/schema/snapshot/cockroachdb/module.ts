@@ -14,6 +14,12 @@ import { buildCockroachStatements, buildCockroachTriggerStatements } from './sta
 
 type Row = Record<string, string | null>;
 
+type Session = {
+    database: string,
+    triggers: boolean,
+    version: string,
+};
+
 /**
  * A table's implicit primary key column (`rowid`, or `rowid_1` and so on when a column has that
  * name), without its name.
@@ -183,10 +189,58 @@ function tableOf(name: string, tokens: SnapshotToken[], reported: string[]): Sch
             kind: 'table',
             table: null,
             name,
-            definition: [...families, textOf(tokens.slice(close + 1))].filter((part) => part).join(', '),
+            // a renamed implicit key column: `ALTER TABLE t RENAME COLUMN rowid TO x` is no fresh `t`
+            definition: [
+                ...families,
+                textOf(tokens.slice(close + 1)),
+                implicit.length > 0 && implicit[1].name !== 'rowid' && `IMPLICIT KEY ${implicit[1].name}`,
+            ].filter((part) => part).join(', '),
         },
         ...objects.filter((object) => !implicit.includes(object)),
     ];
+}
+
+/**
+ * The triggers of a table, with `DISABLE` for a disabled one. v24.3 can not show a trigger whose
+ * name needs quotes (`SHOW CREATE TRIGGER` does not find it, however it is written), and the
+ * trigger statements fail without a privilege on the table: both refuse the snapshot.
+ */
+async function readTriggers(
+    query: (statement: string) => Promise<Row[]>,
+    schema: string,
+    table: string,
+    version: string,
+    definitionOf: (text: string) => string,
+): Promise<SchemaSnapshotObject[]> {
+    const trigger = buildCockroachTriggerStatements(schema, table);
+    const objects: SchemaSnapshotObject[] = [];
+
+    try {
+        for (const row of await query(trigger.list)) {
+            const [token, ...rest] = tokensOf(row.name as string, 'trigger');
+
+            if (rest.length > 0 || !isName(token) || token.kind === 'identifier') {
+                throw SchemaSnapshotError.notReadable('trigger', `cockroachdb ${version} can not show the trigger ${row.name} on ${table}`);
+            }
+
+            const [{ create_statement: statement }] = await query(trigger.show(decodeSnapshotName(token)));
+
+            objects.push({
+                kind: 'trigger',
+                table,
+                name: decodeSnapshotName(token),
+                definition: [definitionOf(statement as string), !row.enabled && 'DISABLE'].filter((part) => part).join(' '),
+            });
+        }
+    } catch (error) {
+        if ((error as { code?: string }).code === '42501') {
+            throw SchemaSnapshotError.notReadable('trigger', `the triggers of ${table} can not be read without a privilege on it`);
+        }
+
+        throw error;
+    }
+
+    return objects;
 }
 
 /**
@@ -213,7 +267,7 @@ export const readCockroachSnapshot: SnapshotReader = async (context: SnapshotRea
     const query = async (statement: PostgresStatement | string) => (typeof statement === 'string' ?
         await context.queryRunner.query(statement) :
         await context.queryRunner.query(statement.query, statement.parameters)) as Row[];
-    const [session] = await query(statements.session) as unknown as { database: string, triggers: boolean }[];
+    const [session] = await query(statements.session) as unknown as Session[];
     const unread = await query(statements.unread);
 
     if (unread.length > 0) {
@@ -287,18 +341,7 @@ export const readCockroachSnapshot: SnapshotReader = async (context: SnapshotRea
     }
 
     for (const table of session.triggers ? tables : []) {
-        const trigger = buildCockroachTriggerStatements(context.schema, table);
-
-        for (const row of await query(trigger.list)) {
-            const [{ create_statement: statement }] = await query(trigger.show(row.name as string));
-
-            objects.push({
-                kind: 'trigger',
-                table,
-                name: row.name as string,
-                definition: [definitionOf(statement as string, 'trigger'), !row.enabled && 'DISABLE'].filter((part) => part).join(' '),
-            });
-        }
+        objects.push(...await readTriggers(query, context.schema, table, session.version, (text) => definitionOf(text, 'trigger')));
     }
 
     return objects;

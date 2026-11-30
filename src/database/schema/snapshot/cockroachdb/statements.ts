@@ -12,9 +12,11 @@ const SCHEMA = '(SELECT oid FROM pg_namespace WHERE nspname = $1)';
 const OWN = 'schema_name = $1 AND database_name = current_database()';
 
 /**
- * The current database, and whether the cluster runs v24.3 or later, the first with triggers.
+ * The current database, whether the cluster runs v24.3 or later (the first with triggers) and
+ * the server version.
  */
-const SESSION = 'SELECT current_database() AS "database", crdb_internal.is_at_least_version(\'24.3\') AS "triggers"';
+const SESSION = 'SELECT current_database() AS "database", crdb_internal.is_at_least_version(\'24.3\') AS "triggers", ' +
+    'split_part(version(), \' \', 3) AS "version"';
 
 /**
  * Comments on an object kind the reader does not read: v24.3 comments on tables, columns,
@@ -106,8 +108,9 @@ export function quoteCockroachIdentifier(name: string): string {
 }
 
 /**
- * The triggers of a table (no catalogue table lists them on v24.3) and the definition of one.
- * The names come from the catalogue and are quoted.
+ * The triggers of a table (no catalogue table lists them on v24.3; `SHOW TRIGGERS` prints each
+ * name as SQL, quoted when it needs to be) and the definition of one, by its decoded name.
+ * The names come from the catalogue and are quoted here.
  */
 export function buildCockroachTriggerStatements(schema: string, table: string): { list: string, show: (name: string) => string } {
     const on = `${quoteCockroachIdentifier(schema)}.${quoteCockroachIdentifier(table)}`;

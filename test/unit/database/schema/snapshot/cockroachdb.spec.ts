@@ -13,12 +13,19 @@ import { READERS } from '../../../../../src/database/schema/snapshot/readers';
 type Row = Record<string, unknown>;
 
 type Recorded = Partial<Record<keyof CockroachStatements, Row[]>> & {
+    /**
+     * The triggers of a table, each named as `SHOW TRIGGERS` prints it (quoted when it needs to be).
+     */
     triggers?: Record<string, {
-        name: string, 
-        enabled: boolean, 
-        statement: string 
+        name: string,
+        enabled: boolean,
+        statement: string
     }[]>,
     version?: boolean,
+    /**
+     * `SHOW TRIGGERS` fails for lack of a privilege on the table.
+     */
+    denied?: boolean,
 };
 
 /**
@@ -40,7 +47,11 @@ function createQueryRunner(recorded: Recorded, log: string[] = []): QueryRunner 
                 expect(parameters).toEqual(statements[key].parameters);
 
                 if (key === 'session') {
-                    return [{ database: 'defaultdb', triggers: recorded.version ?? true }];
+                    return [{
+                        database: 'defaultdb',
+                        triggers: recorded.version ?? true,
+                        version: 'v24.3.8',
+                    }];
                 }
 
                 return recorded[key] ?? [];
@@ -50,10 +61,15 @@ function createQueryRunner(recorded: Recorded, log: string[] = []): QueryRunner 
                 const trigger = buildCockroachTriggerStatements('app', table);
 
                 if (query === trigger.list) {
+                    if (recorded.denied) {
+                        throw Object.assign(new Error('user plain has no privileges on relation t'), { code: '42501' });
+                    }
+
                     return triggers.map(({ name, enabled }) => ({ name, enabled }));
                 }
 
-                const found = triggers.find(({ name }) => query === trigger.show(name));
+                // the server finds a trigger by an unquoted name only
+                const found = triggers.find(({ name }) => /^[a-z_]\w*$/.test(name) && query === trigger.show(name));
 
                 if (found) {
                     return [{ create_statement: found.statement }];
@@ -155,39 +171,39 @@ describe('database/schema/snapshot/cockroachdb', () => {
         const objects = await read({
             relations: [
                 {
-                    type: 'table', 
-                    name: 'user', 
-                    statement: USER, 
+                    type: 'table',
+                    name: 'user',
+                    statement: USER,
                 },
                 {
-                    type: 'table', 
-                    name: 'log', 
-                    statement: LOG, 
+                    type: 'table',
+                    name: 'log',
+                    statement: LOG,
                 },
                 {
-                    type: 'table', 
-                    name: 'legacy', 
-                    statement: 'CREATE TABLE app.legacy (\n\tid INT8 NOT NULL,\n\tCONSTRAINT legacy_pkey PRIMARY KEY (id ASC)\n)', 
+                    type: 'table',
+                    name: 'legacy',
+                    statement: 'CREATE TABLE app.legacy (\n\tid INT8 NOT NULL,\n\tCONSTRAINT legacy_pkey PRIMARY KEY (id ASC)\n)',
                 },
                 {
-                    type: 'view', 
-                    name: 'names', 
-                    statement: 'CREATE VIEW app.names (\n\tname\n) AS SELECT name FROM defaultdb.app."role"', 
+                    type: 'view',
+                    name: 'names',
+                    statement: 'CREATE VIEW app.names (\n\tname\n) AS SELECT name FROM defaultdb.app."role"',
                 },
                 {
-                    type: 'sequence', 
-                    name: 'counter', 
-                    statement: 'CREATE SEQUENCE app.counter MINVALUE 1 MAXVALUE 9223372036854775807 INCREMENT 5 START 1', 
+                    type: 'sequence',
+                    name: 'counter',
+                    statement: 'CREATE SEQUENCE app.counter MINVALUE 1 MAXVALUE 9223372036854775807 INCREMENT 5 START 1',
                 },
                 {
-                    type: 'sequence', 
-                    name: 'log_seq', 
-                    statement: 'CREATE SEQUENCE app.log_seq MINVALUE 1 MAXVALUE 9223372036854775807 INCREMENT 1 START 1', 
+                    type: 'sequence',
+                    name: 'log_seq',
+                    statement: 'CREATE SEQUENCE app.log_seq MINVALUE 1 MAXVALUE 9223372036854775807 INCREMENT 1 START 1',
                 },
                 {
-                    type: 'sequence', 
-                    name: 'legacy_seq', 
-                    statement: 'CREATE SEQUENCE app.legacy_seq MINVALUE 1 MAXVALUE 9223372036854775807 INCREMENT 1 START 1', 
+                    type: 'sequence',
+                    name: 'legacy_seq',
+                    statement: 'CREATE SEQUENCE app.legacy_seq MINVALUE 1 MAXVALUE 9223372036854775807 INCREMENT 1 START 1',
                 },
             ],
             columns: [
@@ -198,14 +214,14 @@ describe('database/schema/snapshot/cockroachdb', () => {
             ],
             owners: [
                 {
-                    name: 'log_seq', 
-                    table: 'log', 
-                    owner: 'app.log.a', 
+                    name: 'log_seq',
+                    table: 'log',
+                    owner: 'app.log.a',
                 },
                 {
-                    name: 'legacy_seq', 
-                    table: 'legacy', 
-                    owner: 'app.legacy.id', 
+                    name: 'legacy_seq',
+                    table: 'legacy',
+                    owner: 'app.legacy.id',
                 },
             ],
             types: [{ name: 'status', statement: 'CREATE TYPE app.status AS ENUM (\'a\', \'b\')' }],
@@ -215,38 +231,38 @@ describe('database/schema/snapshot/cockroachdb', () => {
             ],
             comments: [
                 {
-                    table: 'user', 
-                    name: 'index.user_s', 
-                    definition: 'idx; not a statement', 
+                    table: 'user',
+                    name: 'index.user_s',
+                    definition: 'idx; not a statement',
                 },
                 {
-                    table: 'legacy', 
-                    name: 'table', 
-                    definition: 'old', 
+                    table: 'legacy',
+                    name: 'table',
+                    definition: 'old',
                 },
                 {
-                    table: null, 
-                    name: 'type.status', 
-                    definition: 'states', 
+                    table: null,
+                    name: 'type.status',
+                    definition: 'states',
                 },
             ],
             triggers: {
                 user: [
                     {
-                        name: 'tr', 
-                        enabled: true, 
-                        statement: 'CREATE TRIGGER tr BEFORE INSERT ON defaultdb.app."user" FOR EACH ROW EXECUTE FUNCTION defaultdb.app.tf()', 
+                        name: 'tr',
+                        enabled: true,
+                        statement: 'CREATE TRIGGER tr BEFORE INSERT ON defaultdb.app."user" FOR EACH ROW EXECUTE FUNCTION defaultdb.app.tf()',
                     },
                     {
-                        name: 'off', 
-                        enabled: false, 
-                        statement: 'CREATE TRIGGER off AFTER INSERT ON defaultdb.app."user" FOR EACH ROW EXECUTE FUNCTION defaultdb.app.tf()', 
+                        name: 'off',
+                        enabled: false,
+                        statement: 'CREATE TRIGGER off AFTER INSERT ON defaultdb.app."user" FOR EACH ROW EXECUTE FUNCTION defaultdb.app.tf()',
                     },
                 ],
                 legacy: [{
-                    name: 'gone', 
-                    enabled: true, 
-                    statement: 'CREATE TRIGGER gone BEFORE INSERT ON defaultdb.app.legacy FOR EACH ROW EXECUTE FUNCTION defaultdb.app.tf()', 
+                    name: 'gone',
+                    enabled: true,
+                    statement: 'CREATE TRIGGER gone BEFORE INSERT ON defaultdb.app.legacy FOR EACH ROW EXECUTE FUNCTION defaultdb.app.tf()',
                 }],
             },
         });
@@ -272,7 +288,7 @@ describe('database/schema/snapshot/cockroachdb', () => {
             object('index', 'user', 'user_up_key', 'UNIQUE INDEX user_up_key (up ASC) NOT VISIBLE'),
             object('constraint', 'user', 'check_id', 'CONSTRAINT check_id CHECK (id > 0:::INT8) NOT VALID'),
             // the implicit primary key column and its primary key are left out, whatever its name
-            object('table', null, 'log', 'WITH (ttl = \'on\', ttl_expire_after = \'3 days\':::INTERVAL)'),
+            object('table', null, 'log', 'WITH (ttl = \'on\', ttl_expire_after = \'3 days\':::INTERVAL), IMPLICIT KEY rowid_1'),
             object('column', 'log', 'a', 'INT8 NULL'),
             object('column', 'log', 'rowid', 'INT8 NOT VISIBLE NOT NULL DEFAULT unique_rowid()'),
             object('view', null, 'names', 'CREATE VIEW app.names (\n\tname\n) AS SELECT name FROM app."role"'),
@@ -294,9 +310,9 @@ describe('database/schema/snapshot/cockroachdb', () => {
             '\tCONSTRAINT t_pkey PRIMARY KEY (a ASC, rowid ASC)\n)';
         const objects = await read({
             relations: [{
-                type: 'table', 
-                name: 't', 
-                statement, 
+                type: 'table',
+                name: 't',
+                statement,
             }],
             columns: columns('t', ['a', 'rowid']),
         });
@@ -308,9 +324,9 @@ describe('database/schema/snapshot/cockroachdb', () => {
     it('refuses a table whose columns it can not tell apart', async () => {
         const reading = read({
             relations: [{
-                type: 'table', 
-                name: 't', 
-                statement: 'CREATE TABLE app.t (\n\ta INT8 NULL\n)', 
+                type: 'table',
+                name: 't',
+                statement: 'CREATE TABLE app.t (\n\ta INT8 NULL\n)',
             }],
             columns: columns('t', ['a', 'b']),
         });
@@ -322,9 +338,9 @@ describe('database/schema/snapshot/cockroachdb', () => {
     it('refuses a table element it does not know', async () => {
         const reading = read({
             relations: [{
-                type: 'table', 
-                name: 't', 
-                statement: 'CREATE TABLE app.t (\n\ta INT8 NULL,\n\tVECTOR THING x (a)\n)', 
+                type: 'table',
+                name: 't',
+                statement: 'CREATE TABLE app.t (\n\ta INT8 NULL,\n\tVECTOR THING x (a)\n)',
             }],
             columns: columns('t', ['a']),
         });
@@ -335,9 +351,9 @@ describe('database/schema/snapshot/cockroachdb', () => {
     it('refuses a statement appended to a definition which is not a comment', async () => {
         const reading = read({
             relations: [{
-                type: 'table', 
-                name: 't', 
-                statement: 'CREATE TABLE app.t (\n\ta INT8 NULL\n);\nCREATE POLICY p ON app.t USING (true)', 
+                type: 'table',
+                name: 't',
+                statement: 'CREATE TABLE app.t (\n\ta INT8 NULL\n);\nCREATE POLICY p ON app.t USING (true)',
             }],
             columns: columns('t', ['a']),
         });
@@ -349,10 +365,10 @@ describe('database/schema/snapshot/cockroachdb', () => {
     it('refuses a descriptor of a kind it does not read', async () => {
         await expect(read({
             relations: [{
-                type: 'policy', 
-                name: 'p', 
-                statement: 'CREATE POLICY p ON app.t', 
-            }], 
+                type: 'policy',
+                name: 'p',
+                statement: 'CREATE POLICY p ON app.t',
+            }],
         })).rejects.toThrow(SchemaSnapshotError);
     });
 
@@ -363,15 +379,72 @@ describe('database/schema/snapshot/cockroachdb', () => {
         await expect(reading).rejects.toThrow('comment pg_proc 100132');
     });
 
+    it('refuses a trigger whose name the server can not show', async () => {
+        for (const name of ['"Upper"', '"a b"', '"q""x"']) {
+            const reading = read({
+                relations: [{
+                    type: 'table',
+                    name: 't',
+                    statement: 'CREATE TABLE app.t (\n\ta INT8 NULL\n)',
+                }],
+                columns: columns('t', ['a']),
+                triggers: {
+                    t: [{
+                        name,
+                        enabled: true,
+                        statement: '',
+                    }],
+                },
+            });
+
+            await expect(reading).rejects.toThrow(SchemaSnapshotError);
+            await expect(reading).rejects.toThrow(`cockroachdb v24.3.8 can not show the trigger ${name} on t`);
+        }
+    });
+
+    it('refuses triggers it has no privilege to read', async () => {
+        const reading = read({
+            relations: [{
+                type: 'table',
+                name: 't',
+                statement: 'CREATE TABLE app.t (\n\ta INT8 NULL\n)',
+            }],
+            columns: columns('t', ['a']),
+            triggers: { t: [] },
+            denied: true,
+        });
+
+        await expect(reading).rejects.toThrow(SchemaSnapshotError);
+        await expect(reading).rejects.toThrow(/privilege/);
+    });
+
+    it('adds the name of a renamed implicit key column to the table', async () => {
+        const statement = 'CREATE TABLE app.t (\n\ta INT8 NULL,\n\tx INT8 NOT VISIBLE NOT NULL DEFAULT unique_rowid(),\n' +
+            '\tCONSTRAINT t_pkey PRIMARY KEY (x ASC)\n)';
+        const objects = await read({
+            relations: [{
+                type: 'table',
+                name: 't',
+                statement,
+            }],
+            columns: columns('t', ['a', 'x']),
+        });
+
+        expect(objects).toEqual([
+            object('table', null, 't', 'IMPLICIT KEY x'),
+            object('column', 't', 'a', 'INT8 NULL'),
+        ]);
+    });
+
     it('reads no triggers from a server without them', async () => {
         const log: string[] = [];
 
         await read({
             version: false,
             relations: [{
-                type: 'table', 
-                name: 't', 
-                statement: 'CREATE TABLE app.t (\n\ta INT8 NULL\n)', 
+                type: 'table',
+                name: 't',
+                statement: 'CREATE TABLE app.t (\n\ta INT8 NULL\n)',
             }],
             columns: columns('t', ['a']),
         }, log);

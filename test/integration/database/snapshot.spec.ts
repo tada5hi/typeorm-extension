@@ -14,7 +14,7 @@ import {
     useIntegrationDriver,
 } from '../../data/typeorm/integration';
 import { SNAPSHOT_PROBES } from '../../data/typeorm/snapshot-probes';
-import { cockroachSchemaScript } from '../../data/typeorm/snapshot-probes/cockroachdb';
+import { COCKROACHDB_UNREAD_TRIGGERS, cockroachSchemaScript } from '../../data/typeorm/snapshot-probes/cockroachdb';
 import { POSTGRES_UNREAD_OBJECTS, postgresSchemaScript } from '../../data/typeorm/snapshot-probes/postgres';
 
 const driver = useIntegrationDriver();
@@ -354,6 +354,13 @@ describe.runIf(supportsSchemaSnapshot(driver))(`src/database/schema/snapshot (${
                 definition: 'CONSTRAINT kept_legacy FOREIGN KEY (legacy_id) REFERENCES legacy(id)',
             });
             expect(snapshot.objects).toContainEqual(expect.objectContaining({ kind: 'routine', name: 'bump()' }));
+        });
+
+        it.each(COCKROACHDB_UNREAD_TRIGGERS)('refuses a schema holding the trigger $name', async ({ name, statements }) => {
+            const read = build(COCKROACH_SCOPE, statements);
+
+            await expect(read).rejects.toThrow(SchemaSnapshotError);
+            await expect(read).rejects.toThrow(`can not show the trigger ${name} on t`);
         });
 
         it('leaves the session as it was', async () => {
