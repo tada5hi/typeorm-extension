@@ -480,4 +480,21 @@ describe('database/schema/snapshot/sqlite', () => {
         }))
             .rejects.toThrow('the columns of t can not be told apart');
     });
+
+    it('refuses sqlite before 3.37 (no pragma_table_list), but no other error', async () => {
+        const readWith = (message: string) => readSqliteSnapshot({
+            queryRunner: {
+                connection: { options: { type: 'better-sqlite3' } },
+                async query() {
+                    throw new Error(message);
+                },
+            } as unknown as QueryRunner,
+            schema: 'main',
+            excluded: new Set(),
+        });
+
+        await expect(readWith('no such table: pragma_table_list')).rejects.toThrow(SchemaSnapshotError);
+        await expect(readWith('no such table: pragma_table_list')).rejects.toThrow('sqlite 3.37 or later');
+        await expect(readWith('database is locked')).rejects.not.toThrow(SchemaSnapshotError);
+    });
 });

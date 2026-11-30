@@ -322,7 +322,8 @@ throws for:
   text search object, conversion, shell or base type in the schema; postgres before 12.
 - cockroachdb: a comment on another object kind than a table, column, index, constraint, type, schema or database
   (checked cluster-wide); a trigger whose name needs quotes (v24.3 can not show it); triggers of a table the user
-  has no privilege on.
+  has no privilege on; a cluster lacking a catalogue table, column or function the reader needs (procedure
+  statements arrived in v23.2).
 - mysql and mariadb: an event, a mariadb package or a mysql JavaScript library; a session with `ANSI_QUOTES`,
   `NO_FIELD_OPTIONS`, `NO_KEY_OPTIONS`, `NO_TABLE_OPTIONS`, `MYSQL323`, `MYSQL40` or `NO_BACKSLASH_ESCAPES` in its
   `sql_mode`, or with `sql_quote_show_create` off; a trigger or routine created under `NO_BACKSLASH_ESCAPES`; mysql with `show_gipk_in_create_table_and_information_schema` off; a definition the
@@ -334,6 +335,7 @@ throws for:
 - oracle: an object kind it does not read (nested, external and object tables, materialized view logs, editioned
   objects, and every object type besides tables, indexes, views, materialized views, triggers, routines, packages,
   types, sequences and synonyms); a server lacking a catalogue view.
+- better-sqlite3: sqlite before 3.37 (no `pragma_table_list`).
 - every driver: a definition whose quoting or elements can not be told apart for sure.
 
 Read as the schema owner or an admin: a user who can not see a definition gets a refusal (or, where the server

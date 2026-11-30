@@ -148,7 +148,19 @@ async function readTable(context: SnapshotReadContext, row: ObjectRow): Promise<
  * equivalent text written another way is a (spurious) difference.
  */
 export const readSqliteSnapshot: SnapshotReader = async (context) => {
-    const rows = await context.queryRunner.query(SQLITE_OBJECTS) as ObjectRow[];
+    let rows: ObjectRow[];
+
+    try {
+        rows = await context.queryRunner.query(SQLITE_OBJECTS) as ObjectRow[];
+    } catch (error) {
+        // sqlite before 3.37 has no pragma_table_list
+        if (/no such (?:table|column|function)\b/.test((error as Error).message)) {
+            throw SchemaSnapshotError.notReadable('table', `sqlite 3.37 or later is needed: ${(error as Error).message}`);
+        }
+
+        throw error;
+    }
+
     const objects: SchemaSnapshotObject[] = [];
 
     for (const row of rows) {

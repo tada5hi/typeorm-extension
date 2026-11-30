@@ -264,10 +264,28 @@ async function readTriggers(
  */
 export const readCockroachSnapshot: SnapshotReader = async (context: SnapshotReadContext) => {
     const statements = buildCockroachStatements(context.schema);
-    const query = async (statement: PostgresStatement | string) => (typeof statement === 'string' ?
-        await context.queryRunner.query(statement) :
-        await context.queryRunner.query(statement.query, statement.parameters)) as Row[];
+    let version = 'unknown';
+    const query = async (statement: PostgresStatement | string) => {
+        try {
+            return (typeof statement === 'string' ?
+                await context.queryRunner.query(statement) :
+                await context.queryRunner.query(statement.query, statement.parameters)) as Row[];
+        } catch (error) {
+            const { code, driverError } = error as { code?: string, driverError?: { code?: string } };
+
+            // an undefined table, column or function: an older cluster (no procedure statements before v23.2)
+            if (['42P01', '42703', '42883'].includes(code ?? driverError?.code ?? '')) {
+                throw SchemaSnapshotError.notReadable('schema', `cockroachdb ${version} lacks a catalogue table, column or function: ` +
+                    `${(error as Error).message}`);
+            }
+
+            throw error;
+        }
+    };
     const [session] = await query(statements.session) as unknown as Session[];
+
+    version = session.version;
+
     const unread = await query(statements.unread);
 
     if (unread.length > 0) {

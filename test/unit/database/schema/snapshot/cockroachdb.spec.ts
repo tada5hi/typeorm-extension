@@ -26,6 +26,10 @@ type Recorded = Partial<Record<keyof CockroachStatements, Row[]>> & {
      * `SHOW TRIGGERS` fails for lack of a privilege on the table.
      */
     denied?: boolean,
+    /**
+     * The routines statement fails with this code (`42P01`: a cluster before procedure statements).
+     */
+    routinesError?: string,
 };
 
 /**
@@ -52,6 +56,10 @@ function createQueryRunner(recorded: Recorded, log: string[] = []): QueryRunner 
                         triggers: recorded.version ?? true,
                         version: 'v24.3.8',
                     }];
+                }
+
+                if (key === 'routines' && recorded.routinesError) {
+                    throw Object.assign(new Error('relation "crdb_internal.create_procedure_statements" does not exist'), { code: recorded.routinesError });
                 }
 
                 return recorded[key] ?? [];
@@ -400,6 +408,14 @@ describe('database/schema/snapshot/cockroachdb', () => {
             await expect(reading).rejects.toThrow(SchemaSnapshotError);
             await expect(reading).rejects.toThrow(`cockroachdb v24.3.8 can not show the trigger ${name} on t`);
         }
+    });
+
+    it('refuses a cluster before procedure statements, but no other error', async () => {
+        const older = read({ routinesError: '42P01' });
+
+        await expect(older).rejects.toThrow(SchemaSnapshotError);
+        await expect(older).rejects.toThrow('cockroachdb v24.3.8 lacks a catalogue table');
+        await expect(read({ routinesError: '57014' })).rejects.not.toThrow(SchemaSnapshotError);
     });
 
     it('refuses triggers it has no privilege to read', async () => {
