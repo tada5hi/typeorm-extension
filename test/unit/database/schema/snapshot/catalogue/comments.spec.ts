@@ -1,32 +1,32 @@
 import { describe, expect, it } from 'vitest';
 import {
-    buildCommentStatement,
-    normalizeCommentRows,
-    readNativeComments,
-} from '../../../../../../src/database/schema/snapshot/native/comments';
+    buildSnapshotCommentStatement,
+    normalizeSnapshotCommentRows,
+    readSnapshotComments,
+} from '../../../../../../src/database/schema/snapshot/catalogue/comments';
 import { createDataSource } from '../../../../../data/typeorm/factory';
 
-describe('database/schema/snapshot/native/comments', () => {
+describe('database/schema/snapshot/catalogue/comments', () => {
     it('reads the comments of cockroachdb, mssql and oracle and binds the schema', () => {
-        const cockroach = buildCommentStatement('cockroachdb', 'app');
+        const cockroach = buildSnapshotCommentStatement('cockroachdb', 'app');
 
         expect(cockroach?.sql).toContain('FROM pg_catalog.pg_description d');
         expect(cockroach?.sql).toContain('n.nspname = $1');
         expect(cockroach?.parameters).toEqual(['app']);
-        expect(buildCommentStatement('cockroachdb')?.sql).toContain('current_schema()');
+        expect(buildSnapshotCommentStatement('cockroachdb')?.sql).toContain('current_schema()');
 
-        const mssql = buildCommentStatement('mssql', 'app');
+        const mssql = buildSnapshotCommentStatement('mssql', 'app');
 
         expect(mssql?.sql).toContain('ep.name = \'MS_Description\'');
         expect(mssql?.sql).toContain('SCHEMA_ID(@0)');
         expect(mssql?.parameters).toEqual(['app']);
 
-        expect(buildCommentStatement('oracle')?.sql).toContain('FROM user_col_comments');
+        expect(buildSnapshotCommentStatement('oracle')?.sql).toContain('FROM user_col_comments');
     });
 
     it('returns undefined where typeorm reads the comments', async () => {
         for (const type of ['postgres', 'mysql', 'mariadb', 'better-sqlite3'] as const) {
-            expect(buildCommentStatement(type)).toBeUndefined();
+            expect(buildSnapshotCommentStatement(type)).toBeUndefined();
         }
 
         const dataSource = createDataSource();
@@ -36,7 +36,7 @@ describe('database/schema/snapshot/native/comments', () => {
         const queryRunner = dataSource.createQueryRunner();
 
         try {
-            expect(await readNativeComments(queryRunner, ['user'])).toBeUndefined();
+            expect(await readSnapshotComments(queryRunner, ['user'])).toBeUndefined();
         } finally {
             await queryRunner.release();
             await dataSource.destroy();
@@ -44,7 +44,7 @@ describe('database/schema/snapshot/native/comments', () => {
     });
 
     it('folds table and column comments and treats an empty one as none', () => {
-        const result = normalizeCommentRows([
+        const result = normalizeSnapshotCommentRows([
             {
                 table: 't',
                 column: null,

@@ -1,14 +1,14 @@
 import type { DataSourceOptions, QueryRunner } from 'typeorm';
 import { SchemaSnapshotError } from '../../../../errors/schema-snapshot';
-import type { CatalogueStatement, ConstraintPart, NativeConstraints } from './types';
+import type { SnapshotCatalogueConstraints, SnapshotCatalogueStatement, SnapshotConstraintPart } from './types';
 import {
-    flag,
-    groupByName,
-    named,
-    readCatalogue,
-    readInformationSchemaColumns,
-    useSource,
-} from './catalogue';
+    groupSnapshotRowsByName,
+    readSnapshotCatalogue,
+    readSnapshotInformationSchemaColumns,
+    toSnapshotFlag,
+    useSnapshotSource,
+    withSnapshotName,
+} from './utils';
 import type {
     SchemaSnapshotCheck,
     SchemaSnapshotForeignKey,
@@ -53,7 +53,7 @@ type ConditionRow = {
  * The parts of a table the constraint reader of the driver replaces: every constraint on mssql and
  * oracle, the checks on mysql and mariadb (typeorm reads none there), nothing elsewhere.
  */
-export function readsConstraintParts(type: DataSourceOptions['type']): ConstraintPart[] {
+export function readsSnapshotConstraintParts(type: DataSourceOptions['type']): SnapshotConstraintPart[] {
     switch (type) {
         case 'mssql':
         case 'oracle':
@@ -67,7 +67,7 @@ export function readsConstraintParts(type: DataSourceOptions['type']): Constrain
 }
 
 /**
- * The statement listing the constraints of the current schema that `readsConstraintParts` names,
+ * The statement listing the constraints of the current schema that `readsSnapshotConstraintParts` names,
  * or undefined for a driver whose constraints typeorm reads reliably enough (the key readers of
  * keys.ts complete them there).
  *
@@ -83,14 +83,14 @@ export function readsConstraintParts(type: DataSourceOptions['type']): Constrain
  * `SYS_C009090`), so `system` marks a generated name, which is left out of the snapshot.
  * Oracle's generated NOT NULL checks are left out when enabled and validated on a column that
  * reports itself NOT NULL: the column nullability reports them. `search_condition_vc` is cut at
- * 4000 bytes: the reader replaces it by the full `search_condition` (see `readNativeConstraints`). A key carries its backing index
+ * 4000 bytes: the reader replaces it by the full `search_condition` (see `readSnapshotConstraints`). A key carries its backing index
  * when that is named otherwise or not unique, and every oracle constraint its RELY.
  */
-export function buildConstraintStatement(
+export function buildSnapshotConstraintStatement(
     type: DataSourceOptions['type'],
     schema?: string,
     checkColumns: Set<string> = new Set(['CHECK_CLAUSE', 'TABLE_NAME']),
-): CatalogueStatement | undefined {
+): SnapshotCatalogueStatement | undefined {
     switch (type) {
         case 'mysql':
         case 'mariadb': {
@@ -215,7 +215,7 @@ export function buildConstraintStatement(
  * The name of a constraint, none for a name the server generated.
  */
 function nameOf(row: ConstraintRow): string | undefined {
-    return flag(row.system) ? undefined : row.name;
+    return toSnapshotFlag(row.system) ? undefined : row.name;
 }
 
 /**
@@ -236,10 +236,10 @@ function suffix(...parts: (string | null | undefined)[]): string {
  * does not report: the key order, a descending key part, a clustered (mssql) key, a deferrable,
  * disabled, not validated, not enforced or RELY constraint, the backing index of an oracle key.
  */
-export function normalizeConstraintRows(rows: ConstraintRow[]): Map<string, NativeConstraints> {
-    const result = new Map<string, NativeConstraints>();
+export function normalizeSnapshotConstraintRows(rows: ConstraintRow[]): Map<string, SnapshotCatalogueConstraints> {
+    const result = new Map<string, SnapshotCatalogueConstraints>();
 
-    for (const parts of groupByName(rows)) {
+    for (const parts of groupSnapshotRowsByName(rows)) {
         const [first] = parts;
         const constraints = result.get(first.table) ?? {
             primaryKey: null,
@@ -252,14 +252,14 @@ export function normalizeConstraintRows(rows: ConstraintRow[]): Map<string, Nati
 
         const columns = parts.map((part) => part.column as string);
         const keyParts = parts
-            .map((part) => (flag(part.descending) ? `${part.column} DESC` : part.column))
+            .map((part) => (toSnapshotFlag(part.descending) ? `${part.column} DESC` : part.column))
             .join(', ');
         const deferrable = first.deferrable ?? null;
 
         switch (first.kind) {
             case 'p':
             case 'u': {
-                const key = named(nameOf(first), {
+                const key = withSnapshotName(nameOf(first), {
                     columns,
                     deferrable,
                     definition: `${first.kind === 'p' ? 'PRIMARY KEY' : 'UNIQUE'} (${keyParts})${
@@ -284,7 +284,7 @@ export function normalizeConstraintRows(rows: ConstraintRow[]): Map<string, Nati
                 const onDelete = first.onDelete ? first.onDelete.replace('_', ' ') : null;
                 const onUpdate = first.onUpdate ? first.onUpdate.replace('_', ' ') : 'NO ACTION';
 
-                constraints.foreignKeys.push(named(nameOf(first), {
+                constraints.foreignKeys.push(withSnapshotName(nameOf(first), {
                     columns,
                     referencedTable: first.referencedTable as string,
                     referencedColumns,
@@ -300,7 +300,7 @@ export function normalizeConstraintRows(rows: ConstraintRow[]): Map<string, Nati
             default: {
                 const expression = first.expression ?? '';
 
-                constraints.checks.push(named(nameOf(first), {
+                constraints.checks.push(withSnapshotName(nameOf(first), {
                     expression,
                     definition: `CHECK (${expression})${suffix(deferrable && `DEFERRABLE ${deferrable}`, first.options)}`,
                 }) as SchemaSnapshotCheck);
@@ -315,23 +315,28 @@ export function normalizeConstraintRows(rows: ConstraintRow[]): Map<string, Nati
  * Read every key, foreign key and check constraint of the given tables, or undefined when the
  * driver has no constraint reader (typeorm's constraints stay then).
  */
-export async function readNativeConstraints(
+export async function readSnapshotConstraints(
     queryRunner: QueryRunner,
     tables: string[],
-): Promise<Map<string, NativeConstraints> | undefined> {
-    const { type, schema } = useSource(queryRunner);
+): Promise<Map<string, SnapshotCatalogueConstraints> | undefined> {
+    const { type, schema } = useSnapshotSource(queryRunner);
     const checkColumns = type === 'mysql' || type === 'mariadb' ?
-        await readInformationSchemaColumns(queryRunner, 'CHECK_CONSTRAINTS') :
+        await readSnapshotInformationSchemaColumns(queryRunner, 'CHECK_CONSTRAINTS') :
         undefined;
 
     // mariadb enforces checks since 10.2.1 but lists them with their table only since 10.2.22:
     // comparing none would be a false equal (mysql before 8.0.16 has no checks at all)
-    if (type === 'mariadb' && !buildConstraintStatement(type, schema, checkColumns)) {
+    if (type === 'mariadb' && !buildSnapshotConstraintStatement(type, schema, checkColumns)) {
         throw SchemaSnapshotError.checksNotReadable(type);
     }
 
     if (type !== 'oracle') {
-        return readCatalogue(queryRunner, tables, buildConstraintStatement(type, schema, checkColumns), normalizeConstraintRows);
+        return readSnapshotCatalogue(
+            queryRunner,
+            tables,
+            buildSnapshotConstraintStatement(type, schema, checkColumns),
+            normalizeSnapshotConstraintRows,
+        );
     }
 
     // search_condition is a LONG: selected on its own, never unioned
@@ -340,11 +345,11 @@ export async function readNativeConstraints(
         'FROM user_constraints WHERE constraint_type = \'C\'',
     ) as ConditionRow[];
 
-    return readCatalogue(
+    return readSnapshotCatalogue(
         queryRunner,
         tables,
-        buildConstraintStatement(type, schema, checkColumns),
-        (rows: ConstraintRow[]) => normalizeConstraintRows(withFullConditions(rows, conditions)),
+        buildSnapshotConstraintStatement(type, schema, checkColumns),
+        (rows: ConstraintRow[]) => normalizeSnapshotConstraintRows(withSnapshotFullConditions(rows, conditions)),
     );
 }
 
@@ -355,7 +360,7 @@ export async function readNativeConstraints(
  *
  * @throws SchemaSnapshotError
  */
-export function withFullConditions(
+export function withSnapshotFullConditions(
     rows: ConstraintRow[],
     conditions: ConditionRow[],
 ): ConstraintRow[] {

@@ -10,21 +10,21 @@ import { DriverError } from '../../../errors/driver';
 import { SchemaSnapshotError } from '../../../errors/schema-snapshot';
 import { useInitializedDataSource } from '../utils';
 import { buildUserTablesStatement, readUserTableNames } from '../migration/tables';
-import { named } from './native/catalogue';
-import { readNativeColumns } from './native/columns';
-import { readNativeComments } from './native/comments';
-import { readNativeConstraints, readsConstraintParts } from './native/constraints';
-import { readNativeIndices } from './native/indices';
-import { readNativeKeys } from './native/keys';
-import { readOwnSchema, unqualifyTable } from './native/qualifier';
-import { readNativeTables } from './native/tables';
+import { withSnapshotName } from './catalogue/utils';
+import { readSnapshotColumns } from './catalogue/columns';
+import { readSnapshotComments } from './catalogue/comments';
+import { readSnapshotConstraints, readsSnapshotConstraintParts } from './catalogue/constraints';
+import { readSnapshotIndices } from './catalogue/indices';
+import { readSnapshotKeys } from './catalogue/keys';
+import { readSnapshotOwnSchema, unqualifySnapshotTable } from './catalogue/qualifier';
+import { readSnapshotTables } from './catalogue/tables';
 import type {
-    NativeColumn,
-    NativeComments,
-    NativeConstraints,
-    NativeKeys,
-} from './native/types';
-import { withSchemaSearchPath } from './search-path';
+    SnapshotCatalogueColumn,
+    SnapshotCatalogueComments,
+    SnapshotCatalogueConstraints,
+    SnapshotCatalogueKeys,
+} from './catalogue/types';
+import { withSnapshotSearchPath } from './search-path';
 import type {
     SchemaSnapshot,
     SchemaSnapshotColumn,
@@ -106,7 +106,7 @@ function toColumn(column: TableColumn): SchemaSnapshotColumn {
 }
 
 /**
- * Key columns in key order where the driver has a native key reader, sorted otherwise:
+ * Key columns in key order where the driver has a catalogue key reader, sorted otherwise:
  * typeorm reports them in table column order, which says nothing about the key.
  */
 function keyColumns(columns: string[], native?: { columns: string[] }): string[] {
@@ -126,20 +126,20 @@ function externalReference(table: Table, database: string | undefined, reference
     return `REFERENCES "${database.replaceAll('"', '""')}".${referencedTable}`;
 }
 
-type NativeTable = {
+type SnapshotCatalogueTable = {
     indices?: SchemaSnapshotIndex[],
-    keys?: NativeKeys,
-    constraints?: NativeConstraints,
-    constraintParts: (keyof NativeConstraints)[],
-    comments?: NativeComments,
-    columns?: Map<string, NativeColumn>,
+    keys?: SnapshotCatalogueKeys,
+    constraints?: SnapshotCatalogueConstraints,
+    constraintParts: (keyof SnapshotCatalogueConstraints)[],
+    comments?: SnapshotCatalogueComments,
+    columns?: Map<string, SnapshotCatalogueColumn>,
     options?: string | null,
 };
 
 /**
  * The column with what the catalogue reads in place of typeorm's values.
  */
-function withNativeColumn(column: SchemaSnapshotColumn, native: NativeColumn): SchemaSnapshotColumn {
+function withNativeColumn(column: SchemaSnapshotColumn, native: SnapshotCatalogueColumn): SchemaSnapshotColumn {
     return {
         ...column,
         asExpression: native.expression,
@@ -157,7 +157,7 @@ function withNativeColumn(column: SchemaSnapshotColumn, native: NativeColumn): S
  * NOT VISIBLE column) would otherwise go unnoticed. Better-sqlite3 has no catalogue expression of a
  * generated column (typeorm reads it from its metadata table), so such a table is refused.
  */
-function assertColumnsRead(type: DataSourceOptions['type'], name: string, columns: string[], native: Map<string, NativeColumn>) {
+function assertColumnsRead(type: DataSourceOptions['type'], name: string, columns: string[], native: Map<string, SnapshotCatalogueColumn>) {
     if (type === 'better-sqlite3') {
         const generated = [...native].filter(([, column]) => column.generatedType).map(([column]) => column);
 
@@ -177,7 +177,7 @@ function assertColumnsRead(type: DataSourceOptions['type'], name: string, column
 function toTable(
     table: Table,
     listed: string[],
-    native: NativeTable,
+    native: SnapshotCatalogueTable,
 ): SchemaSnapshotTable {
     const {
         indices: nativeIndices,
@@ -195,13 +195,13 @@ function toTable(
         options: null,
         columns: table.columns.map(toColumn).sort((a, b) => compare(a.name, b.name)),
         primaryKey: primary.length > 0 ?
-            named(primaryName, {
+            withSnapshotName(primaryName, {
                 columns: keyColumns(primary.map((column) => column.name), keys?.primary),
                 deferrable: keys?.primary?.deferrable ?? null,
                 definition: definition(primaryName ?? keys?.primary?.name),
             }) :
             null,
-        indices: nativeIndices ? [...nativeIndices].sort(byNameThenColumns) : table.indices.map((index) => named(index.name, {
+        indices: nativeIndices ? [...nativeIndices].sort(byNameThenColumns) : table.indices.map((index) => withSnapshotName(index.name, {
             columns: [...index.columnNames],
             isUnique: !!index.isUnique,
             where: index.where || null,
@@ -211,22 +211,22 @@ function toTable(
         uniques: table.uniques.map((unique) => {
             const key = unique.name ? keys?.uniques.get(unique.name) : undefined;
 
-            return named(unique.name, {
+            return withSnapshotName(unique.name, {
                 columns: keyColumns(unique.columnNames, key),
                 deferrable: key?.deferrable ?? unique.deferrable ?? null,
                 definition: definition(unique.name),
             });
         }).sort(byNameThenColumns),
         checks: table.checks
-            .map((check) => named(check.name, { expression: check.expression as string, definition: definition(check.name) }))
+            .map((check) => withSnapshotName(check.name, { expression: check.expression as string, definition: definition(check.name) }))
             .sort((a, b) => compare(a.name, b.name) || compare(a.expression, b.expression)),
         exclusions: (table.exclusions ?? [])
-            .map((exclusion) => named(exclusion.name, { expression: exclusion.expression ?? '', definition: definition(exclusion.name) }))
+            .map((exclusion) => withSnapshotName(exclusion.name, { expression: exclusion.expression ?? '', definition: definition(exclusion.name) }))
             .sort((a, b) => compare(a.name, b.name) || compare(a.expression, b.expression)),
         foreignKeys: table.foreignKeys.map((foreignKey) => {
             const referencedTable = resolveName(foreignKey.referencedTableName, listed);
 
-            return named(foreignKey.name, {
+            return withSnapshotName(foreignKey.name, {
                 columns: [...foreignKey.columnNames],
                 referencedTable,
                 referencedColumns: [...foreignKey.referencedColumnNames],
@@ -243,7 +243,7 @@ function toTable(
 
         snapshot.columns = snapshot.columns
             .filter((column) => !columns.get(column.name)?.system)
-            .map((column) => withNativeColumn(column, columns.get(column.name) as NativeColumn));
+            .map((column) => withNativeColumn(column, columns.get(column.name) as SnapshotCatalogueColumn));
     }
 
     if (native.options !== undefined) {
@@ -300,26 +300,26 @@ async function readSnapshot(
 
     const { type } = dataSource.options;
 
-    // typeorm does not read expression and partial indexes reliably: a native reader replaces its indices
-    const indices = await readNativeIndices(queryRunner, names);
+    // typeorm does not read expression and partial indexes reliably: a catalogue reader replaces its indices
+    const indices = await readSnapshotIndices(queryRunner, names);
 
-    // typeorm reports key columns in table column order: a native reader keeps the key order
-    const keys = await readNativeKeys(queryRunner, names);
+    // typeorm reports key columns in table column order: a catalogue reader keeps the key order
+    const keys = await readSnapshotKeys(queryRunner, names);
 
     // typeorm drops unnamed constraints (oracle), loses the key order (mssql, oracle) and reads no mysql checks
-    const constraints = await readNativeConstraints(queryRunner, names);
+    const constraints = await readSnapshotConstraints(queryRunner, names);
 
     // typeorm reads no table comment on cockroachdb and none at all on mssql and oracle
-    const comments = await readNativeComments(queryRunner, names);
+    const comments = await readSnapshotComments(queryRunner, names);
 
     // typeorm takes a generated column's expression from its metadata table and skips some columns
-    const columns = await readNativeColumns(queryRunner, names);
+    const columns = await readSnapshotColumns(queryRunner, names);
 
     // mariadb system versioning and mssql temporal tables
-    const options = await readNativeTables(queryRunner, names);
+    const options = await readSnapshotTables(queryRunner, names);
 
     // cockroachdb, mssql and oracle qualify own types and functions even within the schema
-    const schema = await readOwnSchema(queryRunner);
+    const schema = await readSnapshotOwnSchema(queryRunner);
 
     // typeorm records views in the metadata table only, and may fail reading a missing one (mysql).
     const views = listed.includes(metadataTable) ? await queryRunner.getViews() : [];
@@ -328,7 +328,7 @@ async function readSnapshot(
         tables: tables
             .map((table) => {
                 const name = resolveName(table.name, listed);
-                const nativeColumns = columns ? columns.get(name) ?? new Map<string, NativeColumn>() : undefined;
+                const nativeColumns = columns ? columns.get(name) ?? new Map<string, SnapshotCatalogueColumn>() : undefined;
 
                 if (nativeColumns) {
                     assertColumnsRead(type, name, table.columns.map((column) => column.name), nativeColumns);
@@ -343,13 +343,13 @@ async function readSnapshot(
                         checks: [],
                         foreignKeys: [],
                     } : undefined,
-                    constraintParts: readsConstraintParts(type),
+                    constraintParts: readsSnapshotConstraintParts(type),
                     comments: comments ? comments.get(name) ?? { comment: null, columns: new Map() } : undefined,
                     columns: nativeColumns,
                     options: options ? options.get(name) ?? null : undefined,
                 });
 
-                return schema ? unqualifyTable(snapshot, schema, type) : snapshot;
+                return schema ? unqualifySnapshotTable(snapshot, schema, type) : snapshot;
             })
             .sort((a, b) => compare(a.name, b.name)),
         views: views.map((view) : SchemaSnapshotView => ({
@@ -396,7 +396,7 @@ export async function getSchemaSnapshot(
         const runner = queryRunner;
 
         // postgres prints objects outside the search path qualified: pin it to the target schema
-        return await withSchemaSearchPath(runner, () => readSnapshot(dataSource, runner, options.ignoreTables ?? []));
+        return await withSnapshotSearchPath(runner, () => readSnapshot(dataSource, runner, options.ignoreTables ?? []));
     } finally {
         try {
             if (!options.queryRunner && queryRunner) {

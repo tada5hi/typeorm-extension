@@ -1,26 +1,26 @@
 import type { QueryRunner } from 'typeorm';
 import { describe, expect, it } from 'vitest';
 import {
-    buildColumnStatement,
-    normalizeColumnRows,
-    readColumnTypeLabels,
-    readNativeColumns,
-    readOnUpdateClauses,
-} from '../../../../../../src/database/schema/snapshot/native/columns';
+    buildSnapshotColumnStatement,
+    normalizeSnapshotColumnRows,
+    readSnapshotColumnTypeLabels,
+    readSnapshotColumns,
+    readSnapshotOnUpdateClauses,
+} from '../../../../../../src/database/schema/snapshot/catalogue/columns';
 import { SchemaSnapshotError } from '../../../../../../src';
 import { createDataSource } from '../../../../../data/typeorm/factory';
 
-describe('database/schema/snapshot/native/columns', () => {
+describe('database/schema/snapshot/catalogue/columns', () => {
     it('binds the schema where the driver has schemas', () => {
-        expect(buildColumnStatement('postgres', 'app')?.parameters).toEqual(['app']);
-        expect(buildColumnStatement('cockroachdb')?.parameters).toEqual([]);
-        expect(buildColumnStatement('mssql', 'app')?.parameters).toEqual(['app']);
-        expect(buildColumnStatement('oracle')?.parameters).toEqual([]);
-        expect(buildColumnStatement('mongodb')).toBeUndefined();
+        expect(buildSnapshotColumnStatement('postgres', 'app')?.parameters).toEqual(['app']);
+        expect(buildSnapshotColumnStatement('cockroachdb')?.parameters).toEqual([]);
+        expect(buildSnapshotColumnStatement('mssql', 'app')?.parameters).toEqual(['app']);
+        expect(buildSnapshotColumnStatement('oracle')?.parameters).toEqual([]);
+        expect(buildSnapshotColumnStatement('mongodb')).toBeUndefined();
     });
 
     it('folds oracle rows: identity and DEFAULT ON NULL, a padded expression, an invisible column', () => {
-        const result = normalizeColumnRows('oracle', [
+        const result = normalizeSnapshotColumnRows('oracle', [
             {
                 table: 'T',
                 column: 'ID',
@@ -72,7 +72,7 @@ describe('database/schema/snapshot/native/columns', () => {
     });
 
     it('marks the columns the server adds and leaves out the identity where it is not read', () => {
-        const cockroach = normalizeColumnRows('cockroachdb', [
+        const cockroach = normalizeSnapshotColumnRows('cockroachdb', [
             {
                 table: 't',
                 column: 'a',
@@ -90,7 +90,7 @@ describe('database/schema/snapshot/native/columns', () => {
         expect(cockroach.get('t')?.get('a')?.system).toBeUndefined();
         expect(cockroach.get('t')?.get('rowid')?.system).toBe(true);
 
-        const mssql = normalizeColumnRows('mssql', [{
+        const mssql = normalizeSnapshotColumnRows('mssql', [{
             table: 't',
             column: 'b',
             generated: 'STORED',
@@ -107,7 +107,7 @@ describe('database/schema/snapshot/native/columns', () => {
     });
 
     it('reads the ON UPDATE clause of each column of a cockroachdb statement', () => {
-        const clauses = readOnUpdateClauses('rvy', [
+        const clauses = readSnapshotOnUpdateClauses('rvy', [
             'CREATE TABLE public.rvy (',
             '\tid INT8 NOT NULL,',
             '\ta INT8 NOT VISIBLE NULL DEFAULT 1:::INT8 ON UPDATE 2:::INT8,',
@@ -120,7 +120,7 @@ describe('database/schema/snapshot/native/columns', () => {
     });
 
     it('finds ON UPDATE outside literals and throws where a line can not be read for sure', () => {
-        const read = (line: string) => readOnUpdateClauses('t', `CREATE TABLE t (\n\t${line}\n)`);
+        const read = (line: string) => readSnapshotOnUpdateClauses('t', `CREATE TABLE t (\n\t${line}\n)`);
 
         expect(read('a STRING NULL ON UPDATE \'x ON UPDATE y\':::STRING')).toEqual(new Map([['a', '\'x ON UPDATE y\':::STRING']]));
         expect(read('a STRING NULL DEFAULT \'d ON UPDATE\':::STRING')).toEqual(new Map());
@@ -131,7 +131,7 @@ describe('database/schema/snapshot/native/columns', () => {
     });
 
     it('skips constraint, index and family lines, whatever their names hold', () => {
-        const read = (line: string) => readOnUpdateClauses('t', `CREATE TABLE t (\n\t${line}\n)`);
+        const read = (line: string) => readSnapshotOnUpdateClauses('t', `CREATE TABLE t (\n\t${line}\n)`);
 
         expect(read('CONSTRAINT "owner\'s_fk" FOREIGN KEY (b) REFERENCES public.t(id) ON UPDATE CASCADE')).toEqual(new Map());
         expect(read('INDEX "it\'s" (c ASC) WHERE c > 0:::INT8')).toEqual(new Map());
@@ -145,7 +145,7 @@ describe('database/schema/snapshot/native/columns', () => {
     });
 
     it('reads an array ON UPDATE expression', () => {
-        const read = (line: string) => readOnUpdateClauses('t', `CREATE TABLE t (\n\t${line}\n)`);
+        const read = (line: string) => readSnapshotOnUpdateClauses('t', `CREATE TABLE t (\n\t${line}\n)`);
 
         expect(read('k STRING[] NULL ON UPDATE ARRAY[\'x\':::STRING]:::STRING[]'))
             .toEqual(new Map([['k', 'ARRAY[\'x\':::STRING]:::STRING[]']]));
@@ -178,30 +178,30 @@ describe('database/schema/snapshot/native/columns', () => {
             },
         } as unknown as QueryRunner;
 
-        const columns = await readNativeColumns(runner, ['kept']);
+        const columns = await readSnapshotColumns(runner, ['kept']);
 
         expect(columns?.get('kept')?.get('a')?.onUpdate).toBe('1:::INT8');
-        await expect(readNativeColumns(runner, ['kept', 'skipped'])).rejects.toThrow(SchemaSnapshotError);
+        await expect(readSnapshotColumns(runner, ['kept', 'skipped'])).rejects.toThrow(SchemaSnapshotError);
     });
 
     it('matches the cockroachdb shard column name literally', () => {
-        expect(buildColumnStatement('cockroachdb')?.sql).toContain('LIKE \'crdb!_internal!_%!_shard!_%\' ESCAPE \'!\'');
+        expect(buildSnapshotColumnStatement('cockroachdb')?.sql).toContain('LIKE \'crdb!_internal!_%!_shard!_%\' ESCAPE \'!\'');
     });
 
     it('reads mysql enum and set labels in declaration order', () => {
-        expect(readColumnTypeLabels('t', 'a', 'enum(\'low\',\'high\')')).toEqual(['low', 'high']);
-        expect(readColumnTypeLabels('t', 'a', 'enum(\'high\',\'low\')')).toEqual(['high', 'low']);
-        expect(readColumnTypeLabels('t', 'a', 'enum(\'it\'\'s\',\'x,y\',\'b\\\\c\',\'p"q\',\'\')'))
+        expect(readSnapshotColumnTypeLabels('t', 'a', 'enum(\'low\',\'high\')')).toEqual(['low', 'high']);
+        expect(readSnapshotColumnTypeLabels('t', 'a', 'enum(\'high\',\'low\')')).toEqual(['high', 'low']);
+        expect(readSnapshotColumnTypeLabels('t', 'a', 'enum(\'it\'\'s\',\'x,y\',\'b\\\\c\',\'p"q\',\'\')'))
             .toEqual(['it\'s', 'x,y', 'b\\c', 'p"q', '']);
-        expect(readColumnTypeLabels('t', 's', 'set(\'z\',\'a\')')).toEqual(['z', 'a']);
+        expect(readSnapshotColumnTypeLabels('t', 's', 'set(\'z\',\'a\')')).toEqual(['z', 'a']);
 
         for (const unreadable of ['enum(\'a\',b)', 'enum(\'a\'', 'varchar(10)', 'enum(\'a\' \'b\')']) {
-            expect(() => readColumnTypeLabels('t', 'a', unreadable)).toThrow(SchemaSnapshotError);
+            expect(() => readSnapshotColumnTypeLabels('t', 'a', unreadable)).toThrow(SchemaSnapshotError);
         }
     });
 
     it('keeps the enum labels in row order and reads none for another column', () => {
-        const columns = normalizeColumnRows('postgres', [
+        const columns = normalizeSnapshotColumnRows('postgres', [
             {
                 table: 't',
                 column: 'a',
@@ -216,13 +216,13 @@ describe('database/schema/snapshot/native/columns', () => {
 
         expect(columns?.get('a')?.enum).toEqual(['low', 'high']);
         expect(columns?.get('b')?.enum).toBeNull();
-        expect(normalizeColumnRows('mysql', [{
+        expect(normalizeSnapshotColumnRows('mysql', [{
             table: 't',
             column: 'a',
             labels: 'enum(\'b\',\'a\')',
         }]).get('t')?.get('a')?.enum)
             .toEqual(['b', 'a']);
-        expect(normalizeColumnRows('mssql', [{ table: 't', column: 'a' }]).get('t')?.get('a')).not.toHaveProperty('enum');
+        expect(normalizeSnapshotColumnRows('mssql', [{ table: 't', column: 'a' }]).get('t')?.get('a')).not.toHaveProperty('enum');
     });
 
     it('lists every better-sqlite3 column and marks a generated one', async () => {
@@ -234,7 +234,7 @@ describe('database/schema/snapshot/native/columns', () => {
         const queryRunner = dataSource.createQueryRunner();
 
         try {
-            const columns = (await readNativeColumns(queryRunner, ['gen']))?.get('gen');
+            const columns = (await readSnapshotColumns(queryRunner, ['gen']))?.get('gen');
 
             expect([...(columns?.keys() ?? [])]).toEqual(['a', 'b']);
             expect(columns?.get('b')?.generatedType).toBe('VIRTUAL');

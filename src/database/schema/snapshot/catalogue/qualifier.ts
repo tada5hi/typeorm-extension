@@ -1,6 +1,6 @@
 import type { DataSourceOptions, QueryRunner } from 'typeorm';
-import { useSource } from './catalogue';
-import { decodeName, tokenize } from './tokens';
+import { useSnapshotSource } from './utils';
+import { decodeSnapshotName, tokenizeSnapshotExpression } from './tokens';
 import type { SchemaSnapshotTable } from '../types';
 
 /**
@@ -11,8 +11,8 @@ import type { SchemaSnapshotTable } from '../types';
  * type (`'b'::app.status`), mssql a function (`[app].[f]`), oracle a function of the user
  * (`"APP"."F"`), so the same DDL in two schemas would read differently.
  */
-export async function readOwnSchema(queryRunner: QueryRunner): Promise<string | undefined> {
-    const { type, schema } = useSource(queryRunner);
+export async function readSnapshotOwnSchema(queryRunner: QueryRunner): Promise<string | undefined> {
+    const { type, schema } = useSnapshotSource(queryRunner);
     let sql: string;
 
     switch (type) {
@@ -48,19 +48,19 @@ export async function readOwnSchema(queryRunner: QueryRunner): Promise<string | 
  * word or quoted identifier naming the schema, followed by a dot and a name, and not itself
  * after a dot. A quoted identifier is compared by the name it stands for (`[[app]]]` is the
  * schema `[app]`, `[app]` the schema `app`), a word as written. Literals and identifiers are
- * tokens, so their content is never touched. Text whose quoting `tokenize` can not read for
+ * tokens, so their content is never touched. Text whose quoting `tokenizeSnapshotExpression` can not read for
  * sure is returned unchanged (fail closed: a spurious difference across schemas, never a
  * literal changed).
  */
-export function stripOwnQualifier(text: string, schema: string, type: DataSourceOptions['type']): string {
-    const tokens = tokenize(text, type);
+export function stripSnapshotOwnQualifier(text: string, schema: string, type: DataSourceOptions['type']): string {
+    const tokens = tokenizeSnapshotExpression(text, type);
 
     if (!tokens) {
         return text;
     }
 
     const isName = (index: number) => tokens[index]?.kind === 'word' || tokens[index]?.kind === 'identifier';
-    const isOwn = (index: number) => isName(index) && decodeName(tokens[index]) === schema;
+    const isOwn = (index: number) => isName(index) && decodeSnapshotName(tokens[index]) === schema;
 
     return tokens.filter((token, i) => {
         const qualifier = isOwn(i) && tokens[i + 1]?.text === '.' && isName(i + 2) && tokens[i - 1]?.text !== '.';
@@ -73,8 +73,8 @@ export function stripOwnQualifier(text: string, schema: string, type: DataSource
 /**
  * The table with the own schema qualifier removed from every expression and definition.
  */
-export function unqualifyTable(table: SchemaSnapshotTable, schema: string, type: DataSourceOptions['type']): SchemaSnapshotTable {
-    const strip = <T extends string | null>(value: T): T => (value === null ? value : stripOwnQualifier(value, schema, type) as T);
+export function unqualifySnapshotTable(table: SchemaSnapshotTable, schema: string, type: DataSourceOptions['type']): SchemaSnapshotTable {
+    const strip = <T extends string | null>(value: T): T => (value === null ? value : stripSnapshotOwnQualifier(value, schema, type) as T);
 
     return {
         ...table,

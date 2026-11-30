@@ -2,28 +2,28 @@ import type { QueryRunner } from 'typeorm';
 import { describe, expect, it } from 'vitest';
 import { SchemaSnapshotError } from '../../../../../../src';
 import {
-    buildConstraintStatement,
-    normalizeConstraintRows,
-    readNativeConstraints,
-    readsConstraintParts,
-    withFullConditions,
-} from '../../../../../../src/database/schema/snapshot/native/constraints';
+    buildSnapshotConstraintStatement,
+    normalizeSnapshotConstraintRows,
+    readSnapshotConstraints,
+    readsSnapshotConstraintParts,
+    withSnapshotFullConditions,
+} from '../../../../../../src/database/schema/snapshot/catalogue/constraints';
 import { createDataSource } from '../../../../../data/typeorm/factory';
 
-describe('database/schema/snapshot/native/constraints', () => {
+describe('database/schema/snapshot/catalogue/constraints', () => {
     it('names the parts each driver reader replaces', () => {
-        expect(readsConstraintParts('mssql')).toEqual(['primaryKey', 'uniques', 'checks', 'foreignKeys']);
-        expect(readsConstraintParts('oracle')).toEqual(['primaryKey', 'uniques', 'checks', 'foreignKeys']);
-        expect(readsConstraintParts('mysql')).toEqual(['checks']);
-        expect(readsConstraintParts('mariadb')).toEqual(['checks']);
-        expect(readsConstraintParts('postgres')).toEqual([]);
+        expect(readsSnapshotConstraintParts('mssql')).toEqual(['primaryKey', 'uniques', 'checks', 'foreignKeys']);
+        expect(readsSnapshotConstraintParts('oracle')).toEqual(['primaryKey', 'uniques', 'checks', 'foreignKeys']);
+        expect(readsSnapshotConstraintParts('mysql')).toEqual(['checks']);
+        expect(readsSnapshotConstraintParts('mariadb')).toEqual(['checks']);
+        expect(readsSnapshotConstraintParts('postgres')).toEqual([]);
     });
 
     it('reads mysql and mariadb checks only where the server has them', () => {
-        expect(buildConstraintStatement('mysql', undefined, new Set())).toBeUndefined();
-        expect(buildConstraintStatement('mariadb', undefined, new Set(['CHECK_CLAUSE']))).toBeUndefined();
-        expect(buildConstraintStatement('mariadb', undefined, new Set(['CHECK_CLAUSE', 'TABLE_NAME']))).toBeDefined();
-        expect(buildConstraintStatement('mysql', undefined, new Set(['CHECK_CLAUSE']))).toBeDefined();
+        expect(buildSnapshotConstraintStatement('mysql', undefined, new Set())).toBeUndefined();
+        expect(buildSnapshotConstraintStatement('mariadb', undefined, new Set(['CHECK_CLAUSE']))).toBeUndefined();
+        expect(buildSnapshotConstraintStatement('mariadb', undefined, new Set(['CHECK_CLAUSE', 'TABLE_NAME']))).toBeDefined();
+        expect(buildSnapshotConstraintStatement('mysql', undefined, new Set(['CHECK_CLAUSE']))).toBeDefined();
     });
 
     it('refuses a mariadb server which does not list its checks with their table', async () => {
@@ -32,15 +32,15 @@ describe('database/schema/snapshot/native/constraints', () => {
             query: async () => [{ name: 'CONSTRAINT_NAME' }, { name: 'CHECK_CLAUSE' }],
         } as unknown as QueryRunner;
 
-        await expect(readNativeConstraints(queryRunner, ['t'])).rejects.toThrow(SchemaSnapshotError);
+        await expect(readSnapshotConstraints(queryRunner, ['t'])).rejects.toThrow(SchemaSnapshotError);
     });
 
     it('binds the mssql schema and returns undefined for a driver without a reader', async () => {
-        expect(buildConstraintStatement('mssql', 'app')?.parameters).toEqual(['app']);
-        expect(buildConstraintStatement('mssql')?.parameters).toEqual([]);
+        expect(buildSnapshotConstraintStatement('mssql', 'app')?.parameters).toEqual(['app']);
+        expect(buildSnapshotConstraintStatement('mssql')?.parameters).toEqual([]);
 
         for (const type of ['postgres', 'cockroachdb', 'better-sqlite3'] as const) {
-            expect(buildConstraintStatement(type)).toBeUndefined();
+            expect(buildSnapshotConstraintStatement(type)).toBeUndefined();
         }
 
         const dataSource = createDataSource();
@@ -50,7 +50,7 @@ describe('database/schema/snapshot/native/constraints', () => {
         const queryRunner = dataSource.createQueryRunner();
 
         try {
-            expect(await readNativeConstraints(queryRunner, ['user'])).toBeUndefined();
+            expect(await readSnapshotConstraints(queryRunner, ['user'])).toBeUndefined();
         } finally {
             await queryRunner.release();
             await dataSource.destroy();
@@ -58,7 +58,7 @@ describe('database/schema/snapshot/native/constraints', () => {
     });
 
     it('folds a mysql check with its enforcement and an oracle key with its index and RELY', () => {
-        const result = normalizeConstraintRows([
+        const result = normalizeSnapshotConstraintRows([
             {
                 table: 't',
                 name: 'ck',
@@ -90,7 +90,7 @@ describe('database/schema/snapshot/native/constraints', () => {
     });
 
     it('folds key rows in key order and leaves out a generated name', () => {
-        const result = normalizeConstraintRows([
+        const result = normalizeSnapshotConstraintRows([
             {
                 table: 't',
                 name: 'PK__t__3BD0198E',
@@ -137,7 +137,7 @@ describe('database/schema/snapshot/native/constraints', () => {
     });
 
     it('folds foreign key and check rows with their actions and states', () => {
-        const result = normalizeConstraintRows([
+        const result = normalizeSnapshotConstraintRows([
             {
                 table: 'T',
                 name: 'FK_T',
@@ -215,8 +215,8 @@ describe('database/schema/snapshot/native/constraints', () => {
     });
 });
 
-describe('database/schema/snapshot/native/constraints (foreign key targets and oracle conditions)', () => {
-    const foreignKey = (referencedSchema: string | null) => normalizeConstraintRows([{
+describe('database/schema/snapshot/catalogue/constraints (foreign key targets and oracle conditions)', () => {
+    const foreignKey = (referencedSchema: string | null) => normalizeSnapshotConstraintRows([{
         table: 'child',
         name: 'FK_child',
         kind: 'f',
@@ -240,8 +240,8 @@ describe('database/schema/snapshot/native/constraints (foreign key targets and o
     });
 
     it('reads the referenced schema only where it differs from the own one', () => {
-        expect(buildConstraintStatement('mssql')?.sql).toContain('CASE WHEN rt.schema_id <> t.schema_id THEN SCHEMA_NAME(rt.schema_id) END');
-        expect(buildConstraintStatement('oracle')?.sql).toContain('CASE WHEN c.r_owner <> c.owner THEN c.r_owner END');
+        expect(buildSnapshotConstraintStatement('mssql')?.sql).toContain('CASE WHEN rt.schema_id <> t.schema_id THEN SCHEMA_NAME(rt.schema_id) END');
+        expect(buildSnapshotConstraintStatement('oracle')?.sql).toContain('CASE WHEN c.r_owner <> c.owner THEN c.r_owner END');
     });
 
     it('takes the full oracle check condition and refuses a check without one', () => {
@@ -261,18 +261,18 @@ describe('database/schema/snapshot/native/constraints (foreign key targets and o
             },
         ];
 
-        expect(withFullConditions(rows, [{
+        expect(withSnapshotFullConditions(rows, [{
             table: 'T',
             name: 'CK_LONG',
             condition: long,
         }])[0].expression).toBe(long);
-        expect(withFullConditions(rows, [{
+        expect(withSnapshotFullConditions(rows, [{
             table: 'T',
             name: 'CK_LONG',
             condition: long,
         }])[1]).toBe(rows[1]);
-        expect(() => withFullConditions(rows, [])).toThrow(SchemaSnapshotError);
-        expect(() => withFullConditions(rows, [{
+        expect(() => withSnapshotFullConditions(rows, [])).toThrow(SchemaSnapshotError);
+        expect(() => withSnapshotFullConditions(rows, [{
             table: 'T',
             name: 'CK_LONG',
             condition: null,
@@ -304,7 +304,7 @@ describe('database/schema/snapshot/native/constraints (foreign key targets and o
             },
         } as unknown as QueryRunner;
 
-        const result = await readNativeConstraints(runner, ['T']);
+        const result = await readSnapshotConstraints(runner, ['T']);
 
         expect(result?.get('T')?.checks).toEqual([{
             name: 'CK_T',

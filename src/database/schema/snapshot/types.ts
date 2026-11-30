@@ -77,7 +77,7 @@ export type SchemaSnapshotForeignKey = {
 export type SchemaSnapshotUnique = {
     name?: string,
     /**
-     * In key order where a native reader exists (postgres, mysql, mariadb), sorted elsewhere.
+     * In key order where a catalogue reader exists (postgres, mysql, mariadb), sorted elsewhere.
      */
     columns: string[],
     /**
@@ -128,7 +128,7 @@ export type SchemaSnapshotTable = {
     options: string | null,
     columns: SchemaSnapshotColumn[],
     /**
-     * The key columns are in key order where a native reader exists (postgres, mysql, mariadb),
+     * The key columns are in key order where a catalogue reader exists (postgres, mysql, mariadb),
      * sorted elsewhere. `deferrable` is read on postgres only.
      */
     primaryKey: {

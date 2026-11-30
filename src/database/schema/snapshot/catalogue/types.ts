@@ -3,12 +3,12 @@ import type { SchemaSnapshotTable } from '../types';
 /**
  * A catalogue statement with its bound parameters.
  */
-export type CatalogueStatement = {
+export type SnapshotCatalogueStatement = {
     sql: string,
     parameters: unknown[],
 };
 
-export type NativeColumn = {
+export type SnapshotCatalogueColumn = {
     /**
      * The expression of a generated column, as the server prints it.
      */
@@ -44,35 +44,35 @@ export type NativeColumn = {
     system?: boolean,
 };
 
-export type NativeComments = {
+export type SnapshotCatalogueComments = {
     comment: string | null,
     columns: Map<string, string>,
 };
 
-export type NativeKey = {
+export type SnapshotCatalogueKey = {
     name: string,
     columns: string[],
     deferrable: string | null,
 };
 
-export type NativeKeys = {
-    primary?: NativeKey,
-    uniques: Map<string, NativeKey>,
+export type SnapshotCatalogueKeys = {
+    primary?: SnapshotCatalogueKey,
+    uniques: Map<string, SnapshotCatalogueKey>,
     /**
      * The catalogue definition of each constraint by name (postgres, cockroachdb).
      */
     definitions: Map<string, string>,
 };
 
-export type ConstraintPart = 'primaryKey' | 'uniques' | 'checks' | 'foreignKeys';
+export type SnapshotConstraintPart = 'primaryKey' | 'uniques' | 'checks' | 'foreignKeys';
 
-export type NativeConstraints = Pick<SchemaSnapshotTable, ConstraintPart>;
+export type SnapshotCatalogueConstraints = Pick<SchemaSnapshotTable, SnapshotConstraintPart>;
 
 /**
  * One token of a catalogue expression: a string literal, a quoted identifier (`"a"`, mssql
  * `[a]`, mysql `` `a` ``), a word, or any other single character.
  */
-export type Token = {
+export type SnapshotToken = {
     kind: 'literal' | 'identifier' | 'word' | 'other',
     text: string,
 };

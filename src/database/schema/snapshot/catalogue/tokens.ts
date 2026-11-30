@@ -1,5 +1,5 @@
 import type { DataSourceOptions } from 'typeorm';
-import type { Token } from './types';
+import type { SnapshotToken } from './types';
 
 /**
  * The identifier quotes of a dialect (opening to closing). A bracket quotes a name on mssql
@@ -45,9 +45,9 @@ function scan(text: string, start: number, close: string, backslash: boolean): n
  * backtick outside mysql and mariadb. A caller then leaves the text untouched: misreading a
  * literal could change what it compares.
  */
-export function tokenize(text: string, type: DataSourceOptions['type']): Token[] | undefined {
+export function tokenizeSnapshotExpression(text: string, type: DataSourceOptions['type']): SnapshotToken[] | undefined {
     const quotes = quotesOf(type);
-    const tokens: Token[] = [];
+    const tokens: SnapshotToken[] = [];
     let i = 0;
 
     while (i < text.length) {
@@ -102,7 +102,7 @@ export function tokenize(text: string, type: DataSourceOptions['type']): Token[]
  * The name a word or quoted identifier token stands for: a quoted one without its quotes and
  * with a doubled closing quote undone (`[a]]b]` -> `a]b`, `"a""b"` -> `a"b`), a word as written.
  */
-export function decodeName(token: Token): string {
+export function decodeSnapshotName(token: SnapshotToken): string {
     if (token.kind !== 'identifier') {
         return token.text;
     }

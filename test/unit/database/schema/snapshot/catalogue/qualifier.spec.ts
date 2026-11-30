@@ -1,0 +1,92 @@
+import type { QueryRunner } from 'typeorm';
+import { describe, expect, it } from 'vitest';
+import { readSnapshotOwnSchema, stripSnapshotOwnQualifier } from '../../../../../../src/database/schema/snapshot/catalogue/qualifier';
+import { tokenizeSnapshotExpression } from '../../../../../../src/database/schema/snapshot/catalogue/tokens';
+
+describe('database/schema/snapshot/catalogue/qualifier', () => {
+    it('removes the own schema in each quoting style', () => {
+        expect(stripSnapshotOwnQualifier('(st = \'b\'::rv_s1.st)', 'rv_s1', 'cockroachdb')).toBe('(st = \'b\'::st)');
+        expect(stripSnapshotOwnQualifier('([rv_s1].[rv_f]([a]))', 'rv_s1', 'mssql')).toBe('([rv_f]([a]))');
+        expect(stripSnapshotOwnQualifier('"RV_A"."RV_F"("LABEL")', 'RV_A', 'oracle')).toBe('"RV_F"("LABEL")');
+    });
+
+    it('keeps another schema, a longer name and a string literal', () => {
+        expect(stripSnapshotOwnQualifier('other.f(a)', 'app', 'cockroachdb')).toBe('other.f(a)');
+        expect(stripSnapshotOwnQualifier('my_app.f(a)', 'app', 'cockroachdb')).toBe('my_app.f(a)');
+        expect(stripSnapshotOwnQualifier('t.app.f(a)', 'app', 'cockroachdb')).toBe('t.app.f(a)');
+        expect(stripSnapshotOwnQualifier('a = \'app.x\' AND app.f(a)', 'app', 'cockroachdb')).toBe('a = \'app.x\' AND f(a)');
+    });
+
+    it('compares a quoted qualifier by the name it stands for', () => {
+        // the schema named [app] is quoted [[app]]]; the token [app] names the schema app
+        expect(stripSnapshotOwnQualifier('([app].[f]([a]))', '[app]', 'mssql')).toBe('([app].[f]([a]))');
+        expect(stripSnapshotOwnQualifier('([[app]]].[f]([a]))', '[app]', 'mssql')).toBe('([f]([a]))');
+        expect(stripSnapshotOwnQualifier('([app].[f]([a]))', 'app', 'mssql')).toBe('([f]([a]))');
+        expect(stripSnapshotOwnQualifier('"A""B"."F"("X")', 'A"B', 'oracle')).toBe('"F"("X")');
+        expect(stripSnapshotOwnQualifier('"A""B"."F"("X")', 'A""B', 'oracle')).toBe('"A""B"."F"("X")');
+    });
+
+    it('keeps the text whole where its quoting can not be read for sure', () => {
+        // each would shift a naive literal split, and the own prefix inside the later literal would go
+        const unreadable: [string, 'mssql' | 'oracle' | 'mysql'][] = [
+            ['([it\'s]<>\'dbo.x\')', 'mssql'],
+            ['"A"<>\'x\' /* it\'s */ OR "A"=\'TEX.Y\'', 'oracle'],
+            ['"A"<>q\'[it\'s TEX.Y]\'', 'oracle'],
+            ['"A"<>N\'dbo.x\'', 'mssql'],
+            ['a -- it\'s\n= \'dbo.x\'', 'mssql'],
+            ['"it\'s"<>\'dbo.x\'', 'mssql'],
+            ['"it\'s"<>\'TEX.x\'', 'oracle'],
+            ['`it\'s`<>\'dbo.x\'', 'mysql'],
+            ['`it\'s`<>\'TEX.x\'', 'oracle'],
+            ['a = \'dbo.x', 'mssql'],
+        ];
+
+        for (const [text, type] of unreadable) {
+            expect(stripSnapshotOwnQualifier(text, 'dbo', type)).toBe(text);
+            expect(stripSnapshotOwnQualifier(text, 'TEX', type)).toBe(text);
+        }
+    });
+
+    it('reads doubled quotes and e-strings, and leaves a name inside an identifier', () => {
+        expect(stripSnapshotOwnQualifier('a = \'it\'\'s app.x\' AND app.f(a)', 'app', 'cockroachdb')).toBe('a = \'it\'\'s app.x\' AND f(a)');
+        expect(stripSnapshotOwnQualifier('a = e\'it\\\'s app.x\' AND app.f(a)', 'app', 'cockroachdb')).toBe('a = e\'it\\\'s app.x\' AND f(a)');
+        expect(stripSnapshotOwnQualifier('[a dbo.b] > 0', 'dbo', 'mssql')).toBe('[a dbo.b] > 0');
+        expect(stripSnapshotOwnQualifier('"x TEX.y" > 0', 'TEX', 'oracle')).toBe('"x TEX.y" > 0');
+    });
+
+    it('reads a bracket as a quote on mssql only', () => {
+        expect(tokenizeSnapshotExpression('[a\'b]', 'mssql')).toBeUndefined();
+        expect(tokenizeSnapshotExpression('ARRAY[\'x\':::STRING]:::STRING[]', 'cockroachdb')?.map((token) => token.text)).toEqual([
+            'ARRAY',
+            '[',
+            '\'x\'',
+            ':',
+            ':',
+            ':',
+            'STRING',
+            ']',
+            ':',
+            ':',
+            ':',
+            'STRING',
+            '[',
+            ']',
+        ]);
+        expect(stripSnapshotOwnQualifier('ARRAY[\'app.x\':::app.t]', 'app', 'cockroachdb')).toBe('ARRAY[\'app.x\':::t]');
+    });
+
+    it('reads the oracle owner the user views describe, whatever the configured schema', async () => {
+        const statements: string[] = [];
+        const runner = {
+            connection: { options: { type: 'oracle', schema: 'OTHER' } },
+            async query(sql: string) {
+                statements.push(sql);
+
+                return [{ schema: 'APP' }];
+            },
+        } as unknown as QueryRunner;
+
+        expect(await readSnapshotOwnSchema(runner)).toBe('APP');
+        expect(statements).toEqual(['SELECT sys_context(\'USERENV\', \'CURRENT_USER\') AS "schema" FROM dual']);
+    });
+});

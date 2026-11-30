@@ -21,7 +21,7 @@ const busy = new WeakSet<QueryRunner>();
  * of the caller may be aborted by then, and its rollback reverts the setting anyway).
  * Otherwise a restore failure propagates.
  */
-export async function withSchemaSearchPath<T>(
+export async function withSnapshotSearchPath<T>(
     queryRunner: QueryRunner,
     fn: () => Promise<T>,
 ): Promise<T> {

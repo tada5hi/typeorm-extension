@@ -148,7 +148,7 @@ describe('database/schema/snapshot', () => {
         ]);
     });
 
-    it('sorts key columns where no native key reader exists', async () => {
+    it('sorts key columns where no catalogue key reader exists', async () => {
         const database = databaseFile();
 
         await exec(database, [

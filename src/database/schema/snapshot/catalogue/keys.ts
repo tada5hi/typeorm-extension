@@ -1,7 +1,7 @@
 import type { DataSourceOptions, QueryRunner } from 'typeorm';
-import type { CatalogueStatement, NativeKey, NativeKeys } from './types';
-import { flag, readCatalogue, useSource } from './catalogue';
-import { stripIndexQualifier } from './indices';
+import type { SnapshotCatalogueKey, SnapshotCatalogueKeys, SnapshotCatalogueStatement } from './types';
+import { readSnapshotCatalogue, toSnapshotFlag, useSnapshotSource } from './utils';
+import { stripSnapshotIndexQualifier } from './indices';
 
 /**
  * One catalogue row: a constraint with its key columns in key order (postgres), or one
@@ -24,7 +24,7 @@ type KeyRow = {
 /**
  * The statement listing the constraints of the current schema (database for mysql), with the
  * primary key and unique constraint columns in key order, or undefined for a driver without a
- * native reader.
+ * catalogue reader.
  *
  * Postgres lists every primary key, unique, foreign key, check and exclusion constraint with its
  * `pg_get_constraintdef` text and its columns in `pg_constraint.conkey` order. Cockroachdb lists
@@ -35,10 +35,10 @@ type KeyRow = {
  * `PRIMARY KEY (a DESC)`): a unique constraint there is a unique index, which the index reader
  * keeps in order.
  */
-export function buildKeyStatement(
+export function buildSnapshotKeyStatement(
     type: DataSourceOptions['type'],
     schema?: string,
-): CatalogueStatement | undefined {
+): SnapshotCatalogueStatement | undefined {
     switch (type) {
         case 'postgres':
         case 'cockroachdb': {
@@ -86,17 +86,17 @@ export function buildKeyStatement(
  * gets the definition `PRIMARY KEY (a DESC, b)`: an ascending part, implicit or explicit,
  * reads the same.
  */
-export function normalizeKeyRows(rows: KeyRow[]): Map<string, NativeKeys> {
-    const result = new Map<string, NativeKeys>();
-    const parts = new Map<NativeKeys, string[]>();
+export function normalizeSnapshotKeyRows(rows: KeyRow[]): Map<string, SnapshotCatalogueKeys> {
+    const result = new Map<string, SnapshotCatalogueKeys>();
+    const parts = new Map<SnapshotCatalogueKeys, string[]>();
 
     for (const row of rows) {
-        const keys = result.get(row.table) ?? { uniques: new Map<string, NativeKey>(), definitions: new Map<string, string>() };
+        const keys = result.get(row.table) ?? { uniques: new Map<string, SnapshotCatalogueKey>(), definitions: new Map<string, string>() };
 
         result.set(row.table, keys);
 
         if (typeof row.definition === 'string') {
-            keys.definitions.set(row.name, stripIndexQualifier(row.definition));
+            keys.definitions.set(row.name, stripSnapshotIndexQualifier(row.definition));
         }
 
         if (row.kind !== 'p' && row.kind !== 'u') {
@@ -127,7 +127,7 @@ export function normalizeKeyRows(rows: KeyRow[]): Map<string, NativeKeys> {
             if (row.kind === 'p') {
                 const list = parts.get(keys) ?? [];
 
-                list.push(flag(row.descending) ? `${row.column} DESC` : row.column);
+                list.push(toSnapshotFlag(row.descending) ? `${row.column} DESC` : row.column);
                 parts.set(keys, list);
             }
         }
@@ -144,13 +144,13 @@ export function normalizeKeyRows(rows: KeyRow[]): Map<string, NativeKeys> {
 
 /**
  * Read the constraints of the given tables (key order, definitions), or undefined when the
- * driver has no native reader (the key columns are sorted then, and no definition is read).
+ * driver has no catalogue reader (the key columns are sorted then, and no definition is read).
  */
-export async function readNativeKeys(
+export async function readSnapshotKeys(
     queryRunner: QueryRunner,
     tables: string[],
-): Promise<Map<string, NativeKeys> | undefined> {
-    const { type, schema } = useSource(queryRunner);
+): Promise<Map<string, SnapshotCatalogueKeys> | undefined> {
+    const { type, schema } = useSnapshotSource(queryRunner);
 
-    return readCatalogue(queryRunner, tables, buildKeyStatement(type, schema), normalizeKeyRows);
+    return readSnapshotCatalogue(queryRunner, tables, buildSnapshotKeyStatement(type, schema), normalizeSnapshotKeyRows);
 }

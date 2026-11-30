@@ -1,14 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
-    buildKeyStatement,
-    normalizeKeyRows,
-    readNativeKeys,
-} from '../../../../../../src/database/schema/snapshot/native/keys';
+    buildSnapshotKeyStatement,
+    normalizeSnapshotKeyRows,
+    readSnapshotKeys,
+} from '../../../../../../src/database/schema/snapshot/catalogue/keys';
 import { createDataSource } from '../../../../../data/typeorm/factory';
 
-describe('database/schema/snapshot/native/keys', () => {
+describe('database/schema/snapshot/catalogue/keys', () => {
     it('reads postgres keys in conkey order and binds the schema', () => {
-        const bound = buildKeyStatement('postgres', 'app');
+        const bound = buildSnapshotKeyStatement('postgres', 'app');
 
         expect(bound?.sql).toContain('unnest(c.conkey) WITH ORDINALITY');
         expect(bound?.sql).toContain('ORDER BY k.ord');
@@ -16,14 +16,14 @@ describe('database/schema/snapshot/native/keys', () => {
         expect(bound?.sql).toContain('c.contype IN (\'p\', \'u\', \'f\', \'c\', \'x\')');
         expect(bound?.sql).toContain('n.nspname = $1');
         expect(bound?.parameters).toEqual(['app']);
-        expect(buildKeyStatement('postgres')?.sql).toContain('current_schema()');
+        expect(buildSnapshotKeyStatement('postgres')?.sql).toContain('current_schema()');
     });
 
     it('takes the index definition of a cockroachdb unique, without its qualifier', () => {
-        expect(buildKeyStatement('cockroachdb')?.sql).toContain('pg_get_indexdef(c.conindid)');
-        expect(buildKeyStatement('postgres')?.sql).not.toContain('pg_get_indexdef');
+        expect(buildSnapshotKeyStatement('cockroachdb')?.sql).toContain('pg_get_indexdef(c.conindid)');
+        expect(buildSnapshotKeyStatement('postgres')?.sql).not.toContain('pg_get_indexdef');
 
-        const keys = normalizeKeyRows([{
+        const keys = normalizeSnapshotKeyRows([{
             table: 't',
             name: 'u',
             kind: 'u',
@@ -38,7 +38,7 @@ describe('database/schema/snapshot/native/keys', () => {
 
     it('reads the mysql and mariadb primary key in seq_in_index order', () => {
         for (const type of ['mysql', 'mariadb'] as const) {
-            const statement = buildKeyStatement(type);
+            const statement = buildSnapshotKeyStatement(type);
 
             expect(statement?.sql).toContain('index_name = \'PRIMARY\'');
             expect(statement?.sql).toContain('ORDER BY table_name, seq_in_index');
@@ -46,8 +46,8 @@ describe('database/schema/snapshot/native/keys', () => {
     });
 
     it('returns undefined for a driver without a key reader', async () => {
-        expect(buildKeyStatement('better-sqlite3')).toBeUndefined();
-        expect(buildKeyStatement('mssql')).toBeUndefined();
+        expect(buildSnapshotKeyStatement('better-sqlite3')).toBeUndefined();
+        expect(buildSnapshotKeyStatement('mssql')).toBeUndefined();
 
         const dataSource = createDataSource();
 
@@ -56,7 +56,7 @@ describe('database/schema/snapshot/native/keys', () => {
         const queryRunner = dataSource.createQueryRunner();
 
         try {
-            expect(await readNativeKeys(queryRunner, ['user'])).toBeUndefined();
+            expect(await readSnapshotKeys(queryRunner, ['user'])).toBeUndefined();
         } finally {
             await queryRunner.release();
             await dataSource.destroy();
@@ -64,7 +64,7 @@ describe('database/schema/snapshot/native/keys', () => {
     });
 
     it('reads postgres constraint rows with column lists and definitions', () => {
-        const keys = normalizeKeyRows([
+        const keys = normalizeSnapshotKeyRows([
             {
                 table: 't',
                 name: 'PK_t',
@@ -112,7 +112,7 @@ describe('database/schema/snapshot/native/keys', () => {
     });
 
     it('records the direction of mysql primary key parts, ascending implicit or explicit alike', () => {
-        const definition = (descending: (number | string | null | undefined)[]) => normalizeKeyRows(descending.map((value, i) => ({
+        const definition = (descending: (number | string | null | undefined)[]) => normalizeSnapshotKeyRows(descending.map((value, i) => ({
             table: 't',
             name: 'PRIMARY',
             kind: 'p',
@@ -124,11 +124,11 @@ describe('database/schema/snapshot/native/keys', () => {
         expect(definition([undefined, null])).toBe('PRIMARY KEY (a, b)');
         expect(definition([1, 0])).toBe('PRIMARY KEY (a DESC, b)');
         expect(definition(['1', 0])).toBe('PRIMARY KEY (a DESC, b)');
-        expect(buildKeyStatement('mysql')?.sql).toContain('CASE WHEN collation = \'D\' THEN 1 ELSE 0 END AS `descending`');
+        expect(buildSnapshotKeyStatement('mysql')?.sql).toContain('CASE WHEN collation = \'D\' THEN 1 ELSE 0 END AS `descending`');
     });
 
     it('keeps the row order of the key columns', () => {
-        const keys = normalizeKeyRows([
+        const keys = normalizeSnapshotKeyRows([
             {
                 table: 't',
                 name: 'PK_t',

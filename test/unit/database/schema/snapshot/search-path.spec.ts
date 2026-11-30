@@ -1,7 +1,7 @@
 import type { QueryRunner } from 'typeorm';
 import { describe, expect, it } from 'vitest';
 import { SchemaSnapshotError } from '../../../../../src';
-import { withSchemaSearchPath } from '../../../../../src/database/schema/snapshot/search-path';
+import { withSnapshotSearchPath } from '../../../../../src/database/schema/snapshot/search-path';
 
 /**
  * A query runner which answers the search path statements and records them.
@@ -47,14 +47,14 @@ describe('database/schema/snapshot/search-path', () => {
     it('leaves other drivers alone', async () => {
         const runner = new SearchPathRunner({ type: 'better-sqlite3' });
 
-        expect(await withSchemaSearchPath(runner.asRunner(), async () => 'x')).toBe('x');
+        expect(await withSnapshotSearchPath(runner.asRunner(), async () => 'x')).toBe('x');
         expect(runner.statements).toEqual([]);
     });
 
     it('pins the configured schema and restores the previous path', async () => {
         const runner = new SearchPathRunner({ type: 'postgres', schema: 'app' });
 
-        expect(await withSchemaSearchPath(runner.asRunner(), async () => 'x')).toBe('x');
+        expect(await withSnapshotSearchPath(runner.asRunner(), async () => 'x')).toBe('x');
         expect(runner.statements).toEqual([
             ['SHOW search_path', undefined],
             [PIN, ['app']],
@@ -65,7 +65,7 @@ describe('database/schema/snapshot/search-path', () => {
     it('pins the current schema without a configured one', async () => {
         const runner = new SearchPathRunner({ type: 'cockroachdb' }, 'other');
 
-        await withSchemaSearchPath(runner.asRunner(), async () => 'x');
+        await withSnapshotSearchPath(runner.asRunner(), async () => 'x');
 
         expect(runner.statements[2]).toEqual([PIN, ['other']]);
     });
@@ -73,7 +73,7 @@ describe('database/schema/snapshot/search-path', () => {
     it('does not pin without a current schema', async () => {
         const runner = new SearchPathRunner({ type: 'postgres' }, null);
 
-        await withSchemaSearchPath(runner.asRunner(), async () => 'x');
+        await withSnapshotSearchPath(runner.asRunner(), async () => 'x');
 
         expect(runner.statements.map(([sql]) => sql)).not.toContain(PIN);
     });
@@ -81,14 +81,14 @@ describe('database/schema/snapshot/search-path', () => {
     it('restores after a failing read and keeps its error over a failing restore', async () => {
         const runner = new SearchPathRunner({ type: 'postgres', schema: 'app' });
 
-        await expect(withSchemaSearchPath(runner.asRunner(), async () => {
+        await expect(withSnapshotSearchPath(runner.asRunner(), async () => {
             throw new Error('read failed');
         })).rejects.toThrow('read failed');
         expect(runner.statements[2]).toEqual([RESTORE, ['"$user", public']]);
 
         runner.failRestore = true;
 
-        await expect(withSchemaSearchPath(runner.asRunner(), async () => {
+        await expect(withSnapshotSearchPath(runner.asRunner(), async () => {
             throw new Error('read failed');
         })).rejects.toThrow('read failed');
     });
@@ -97,16 +97,16 @@ describe('database/schema/snapshot/search-path', () => {
         for (const type of ['postgres', 'mysql']) {
             const runner = new SearchPathRunner({ type, schema: 'app' });
             let release = () => {};
-            const first = withSchemaSearchPath(runner.asRunner(), () => new Promise<string>((resolve) => {
+            const first = withSnapshotSearchPath(runner.asRunner(), () => new Promise<string>((resolve) => {
                 release = () => resolve('first');
             }));
 
-            await expect(withSchemaSearchPath(runner.asRunner(), async () => 'second')).rejects.toThrow(SchemaSnapshotError);
+            await expect(withSnapshotSearchPath(runner.asRunner(), async () => 'second')).rejects.toThrow(SchemaSnapshotError);
 
             // another runner is not blocked
             const other = new SearchPathRunner({ type, schema: 'app' });
 
-            expect(await withSchemaSearchPath(other.asRunner(), async () => 'other')).toBe('other');
+            expect(await withSnapshotSearchPath(other.asRunner(), async () => 'other')).toBe('other');
 
             release();
 
@@ -117,18 +117,18 @@ describe('database/schema/snapshot/search-path', () => {
                 expect(runner.statements.filter(([sql]) => sql === RESTORE)).toEqual([[RESTORE, ['"$user", public']]]);
             }
 
-            expect(await withSchemaSearchPath(runner.asRunner(), async () => 'again')).toBe('again');
+            expect(await withSnapshotSearchPath(runner.asRunner(), async () => 'again')).toBe('again');
         }
     });
 
     it('frees the runner after a failing read', async () => {
         const runner = new SearchPathRunner({ type: 'postgres', schema: 'app' });
 
-        await expect(withSchemaSearchPath(runner.asRunner(), async () => {
+        await expect(withSnapshotSearchPath(runner.asRunner(), async () => {
             throw new Error('read failed');
         })).rejects.toThrow('read failed');
 
-        expect(await withSchemaSearchPath(runner.asRunner(), async () => 'x')).toBe('x');
+        expect(await withSnapshotSearchPath(runner.asRunner(), async () => 'x')).toBe('x');
     });
 
     it('propagates a failing restore after a successful read', async () => {
@@ -136,6 +136,6 @@ describe('database/schema/snapshot/search-path', () => {
 
         runner.failRestore = true;
 
-        await expect(withSchemaSearchPath(runner.asRunner(), async () => 'x')).rejects.toThrow('restore failed');
+        await expect(withSnapshotSearchPath(runner.asRunner(), async () => 'x')).rejects.toThrow('restore failed');
     });
 });

@@ -1,6 +1,6 @@
 import type { DataSourceOptions, QueryRunner } from 'typeorm';
-import { readCatalogue, useSource } from './catalogue';
-import type { CatalogueStatement } from './types';
+import { readSnapshotCatalogue, useSnapshotSource } from './utils';
+import type { SnapshotCatalogueStatement } from './types';
 
 /**
  * One catalogue row: the options of a table typeorm does not model.
@@ -15,10 +15,10 @@ type TableRow = {
  * without any: a mariadb table `WITH SYSTEM VERSIONING` (`SYSTEM VERSIONED`), an mssql temporal
  * table or its history table.
  */
-export function buildTableStatement(
+export function buildSnapshotTableStatement(
     type: DataSourceOptions['type'],
     schema?: string,
-): CatalogueStatement | undefined {
+): SnapshotCatalogueStatement | undefined {
     switch (type) {
         case 'mysql':
         case 'mariadb': {
@@ -44,18 +44,18 @@ export function buildTableStatement(
 /**
  * The options of each table, null for none.
  */
-export function normalizeTableRows(rows: TableRow[]): Map<string, string | null> {
+export function normalizeSnapshotTableRows(rows: TableRow[]): Map<string, string | null> {
     return new Map(rows.map((row) => [row.table, row.options || null]));
 }
 
 /**
  * Read the table options of the given tables, or undefined when the driver has no reader.
  */
-export async function readNativeTables(
+export async function readSnapshotTables(
     queryRunner: QueryRunner,
     tables: string[],
 ): Promise<Map<string, string | null> | undefined> {
-    const { type, schema } = useSource(queryRunner);
+    const { type, schema } = useSnapshotSource(queryRunner);
 
-    return readCatalogue(queryRunner, tables, buildTableStatement(type, schema), normalizeTableRows);
+    return readSnapshotCatalogue(queryRunner, tables, buildSnapshotTableStatement(type, schema), normalizeSnapshotTableRows);
 }

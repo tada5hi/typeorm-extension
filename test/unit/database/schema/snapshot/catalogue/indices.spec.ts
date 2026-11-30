@@ -1,27 +1,27 @@
 import { describe, expect, it } from 'vitest';
 import {
-    buildIndexStatement,
-    normalizeIndexRows,
-    readNativeIndices,
-} from '../../../../../../src/database/schema/snapshot/native/indices';
+    buildSnapshotIndexStatement,
+    normalizeSnapshotIndexRows,
+    readSnapshotIndices,
+} from '../../../../../../src/database/schema/snapshot/catalogue/indices';
 import { createDataSource } from '../../../../../data/typeorm/factory';
 
-describe('database/schema/snapshot/native/indices', () => {
+describe('database/schema/snapshot/catalogue/indices', () => {
     it('binds the schema of a postgres statement', () => {
-        const bound = buildIndexStatement('postgres', 'app');
+        const bound = buildSnapshotIndexStatement('postgres', 'app');
 
         expect(bound?.sql).toContain('n.nspname = $1');
         expect(bound?.sql).not.toContain('app');
         expect(bound?.parameters).toEqual(['app']);
 
-        const current = buildIndexStatement('cockroachdb');
+        const current = buildSnapshotIndexStatement('cockroachdb');
 
         expect(current?.sql).toContain('current_schema()');
         expect(current?.parameters).toEqual([]);
     });
 
     it('excludes constraint-backed indexes on postgres', () => {
-        const { sql } = buildIndexStatement('postgres') as { sql: string };
+        const { sql } = buildSnapshotIndexStatement('postgres') as { sql: string };
 
         expect(sql).toContain('pg_constraint');
         expect(sql).toContain('c.conindid = ci.oid');
@@ -30,18 +30,18 @@ describe('database/schema/snapshot/native/indices', () => {
     });
 
     it('reads the expression column on mysql only', () => {
-        const mysql = buildIndexStatement('mysql');
+        const mysql = buildSnapshotIndexStatement('mysql');
 
         expect(mysql?.sql).toContain('table_schema = DATABASE()');
         expect(mysql?.sql).toContain('index_name <> \'PRIMARY\'');
         expect(mysql?.sql).toContain('expression AS `expression`');
-        expect(buildIndexStatement('mariadb')?.sql).toContain('NULL AS `expression`');
-        expect(buildIndexStatement('mariadb')?.sql).toContain('sub_part AS `length`');
+        expect(buildSnapshotIndexStatement('mariadb')?.sql).toContain('NULL AS `expression`');
+        expect(buildSnapshotIndexStatement('mariadb')?.sql).toContain('sub_part AS `length`');
     });
 
     it('reads the direction, visibility and type of mysql and mariadb index parts', () => {
-        const mysql = buildIndexStatement('mysql')?.sql;
-        const mariadb = buildIndexStatement('mariadb')?.sql;
+        const mysql = buildSnapshotIndexStatement('mysql')?.sql;
+        const mariadb = buildSnapshotIndexStatement('mariadb')?.sql;
 
         expect(mysql).toContain('collation AS `collation`');
         expect(mysql).toContain('(is_visible = \'NO\') AS `invisible`');
@@ -51,18 +51,18 @@ describe('database/schema/snapshot/native/indices', () => {
     });
 
     it('selects NULL for a statistics column the server lacks', () => {
-        const mysql = buildIndexStatement('mysql', undefined, new Set(['COLLATION']))?.sql;
-        const mariadb = buildIndexStatement('mariadb', undefined, new Set(['COLLATION']))?.sql;
+        const mysql = buildSnapshotIndexStatement('mysql', undefined, new Set(['COLLATION']))?.sql;
+        const mariadb = buildSnapshotIndexStatement('mariadb', undefined, new Set(['COLLATION']))?.sql;
 
         expect(mysql).toContain('NULL AS `expression`');
         expect(mysql).toContain('NULL AS `invisible`');
         expect(mariadb).toContain('NULL AS `invisible`');
-        expect(buildIndexStatement('mysql', undefined, new Set(['EXPRESSION', 'IS_VISIBLE']))?.sql)
+        expect(buildSnapshotIndexStatement('mysql', undefined, new Set(['EXPRESSION', 'IS_VISIBLE']))?.sql)
             .toContain('expression AS `expression`');
     });
 
     it('returns undefined for a driver without a reader', async () => {
-        expect(buildIndexStatement('better-sqlite3')).toBeUndefined();
+        expect(buildSnapshotIndexStatement('better-sqlite3')).toBeUndefined();
 
         const dataSource = createDataSource();
 
@@ -71,15 +71,15 @@ describe('database/schema/snapshot/native/indices', () => {
         const queryRunner = dataSource.createQueryRunner();
 
         try {
-            expect(await readNativeIndices(queryRunner, ['user'])).toBeUndefined();
+            expect(await readSnapshotIndices(queryRunner, ['user'])).toBeUndefined();
         } finally {
             await queryRunner.release();
             await dataSource.destroy();
         }
     });
 
-    it('strips the schema qualifier from a native index definition', () => {
-        const result = normalizeIndexRows('postgres', [
+    it('strips the schema qualifier from a catalogue index definition', () => {
+        const result = normalizeSnapshotIndexRows('postgres', [
             {
                 table: 't',
                 name: 'plain',
@@ -144,7 +144,7 @@ describe('database/schema/snapshot/native/indices', () => {
     });
 
     it('takes the key columns and the predicate from the catalogue, not from the definition', () => {
-        const result = normalizeIndexRows('postgres', [
+        const result = normalizeSnapshotIndexRows('postgres', [
             {
                 table: 't',
                 name: 'idx WHERE report',
@@ -158,7 +158,7 @@ describe('database/schema/snapshot/native/indices', () => {
     });
 
     it('reads the key columns and the predicate of a postgres index from pg_index', () => {
-        const { sql } = buildIndexStatement('postgres') as { sql: string };
+        const { sql } = buildSnapshotIndexStatement('postgres') as { sql: string };
 
         expect(sql).toContain('unnest(x.indkey) WITH ORDINALITY');
         expect(sql).toContain('k.ord <= x.indnkeyatts');
@@ -166,7 +166,7 @@ describe('database/schema/snapshot/native/indices', () => {
     });
 
     it('strips only the qualifier after the index name', () => {
-        const result = normalizeIndexRows('postgres', [
+        const result = normalizeSnapshotIndexRows('postgres', [
             {
                 table: 't',
                 name: 'q x',
@@ -178,7 +178,7 @@ describe('database/schema/snapshot/native/indices', () => {
     });
 
     it('folds mysql index parts in order and reads uniqueness and kind', () => {
-        const result = normalizeIndexRows('mysql', [
+        const result = normalizeSnapshotIndexRows('mysql', [
             {
                 table: 't',
                 name: 'u',
@@ -268,14 +268,14 @@ describe('database/schema/snapshot/native/indices', () => {
             },
         ];
 
-        const plain = normalizeIndexRows('mysql', rows('A', 'BTREE', 0)).get('t')?.[0].definition;
+        const plain = normalizeSnapshotIndexRows('mysql', rows('A', 'BTREE', 0)).get('t')?.[0].definition;
 
         expect(plain).toBe('a, b USING BTREE');
-        expect(normalizeIndexRows('mysql', rows('D', 'BTREE', 0)).get('t')?.[0].definition).toBe('a DESC, b USING BTREE');
-        expect(normalizeIndexRows('mysql', rows('A', 'HASH', 0)).get('t')?.[0].definition).toBe('a, b USING HASH');
-        expect(normalizeIndexRows('mysql', rows('A', 'BTREE', 1)).get('t')?.[0].definition).toBe('a, b USING BTREE INVISIBLE');
-        expect(normalizeIndexRows('mariadb', rows('A', 'BTREE', '1' as any)).get('t')?.[0].definition).toBe('a, b USING BTREE IGNORED');
-        expect(normalizeIndexRows('mysql', rows(null, 'BTREE', null)).get('t')?.[0].definition).toBe(plain);
+        expect(normalizeSnapshotIndexRows('mysql', rows('D', 'BTREE', 0)).get('t')?.[0].definition).toBe('a DESC, b USING BTREE');
+        expect(normalizeSnapshotIndexRows('mysql', rows('A', 'HASH', 0)).get('t')?.[0].definition).toBe('a, b USING HASH');
+        expect(normalizeSnapshotIndexRows('mysql', rows('A', 'BTREE', 1)).get('t')?.[0].definition).toBe('a, b USING BTREE INVISIBLE');
+        expect(normalizeSnapshotIndexRows('mariadb', rows('A', 'BTREE', '1' as any)).get('t')?.[0].definition).toBe('a, b USING BTREE IGNORED');
+        expect(normalizeSnapshotIndexRows('mysql', rows(null, 'BTREE', null)).get('t')?.[0].definition).toBe(plain);
     });
 
     it('keeps the prefix length of a mysql index part', () => {
@@ -298,8 +298,8 @@ describe('database/schema/snapshot/native/indices', () => {
             },
         ];
 
-        const prefixed = normalizeIndexRows('mariadb', rows(10)).get('t')?.[0];
-        const shorter = normalizeIndexRows('mariadb', rows(5)).get('t')?.[0];
+        const prefixed = normalizeSnapshotIndexRows('mariadb', rows(10)).get('t')?.[0];
+        const shorter = normalizeSnapshotIndexRows('mariadb', rows(5)).get('t')?.[0];
 
         expect(prefixed?.definition).toBe('a(10), b USING BTREE');
         expect(prefixed?.columns).toEqual(['a', 'b']);
@@ -307,7 +307,7 @@ describe('database/schema/snapshot/native/indices', () => {
     });
 
     it('strips the database and schema qualifier of a cockroachdb definition', () => {
-        const result = normalizeIndexRows('cockroachdb', [
+        const result = normalizeSnapshotIndexRows('cockroachdb', [
             {
                 table: 't',
                 name: 'ix',
@@ -326,7 +326,7 @@ describe('database/schema/snapshot/native/indices', () => {
     });
 
     it('reads mssql indexes that back no key constraint, keys before included columns', () => {
-        const bound = buildIndexStatement('mssql', 'app');
+        const bound = buildSnapshotIndexStatement('mssql', 'app');
 
         expect(bound?.sql).toContain('SCHEMA_ID(@0)');
         expect(bound?.sql).toContain('i.is_primary_key = 0 AND i.is_unique_constraint = 0');
@@ -334,11 +334,11 @@ describe('database/schema/snapshot/native/indices', () => {
         // included columns by name: their order means nothing
         expect(bound?.sql).toContain('ORDER BY t.name, i.name, ic.is_included_column, ic.key_ordinal, c.name');
         expect(bound?.parameters).toEqual(['app']);
-        expect(buildIndexStatement('mssql')?.sql).toContain('SCHEMA_ID()');
+        expect(buildSnapshotIndexStatement('mssql')?.sql).toContain('SCHEMA_ID()');
     });
 
     it('reads oracle indexes with their expressions and leaves out constraint and LOB indexes', () => {
-        const { sql, parameters } = buildIndexStatement('oracle') as { sql: string, parameters: string[] };
+        const { sql, parameters } = buildSnapshotIndexStatement('oracle') as { sql: string, parameters: string[] };
 
         expect(sql).toContain('LEFT JOIN user_ind_expressions e');
         expect(sql).toContain('c.constraint_type IN (\'P\', \'U\')');
@@ -348,7 +348,7 @@ describe('database/schema/snapshot/native/indices', () => {
     });
 
     it('folds mssql index parts with direction, included columns, filter and disabled state', () => {
-        const result = normalizeIndexRows('mssql', [
+        const result = normalizeSnapshotIndexRows('mssql', [
             {
                 table: 't',
                 name: 'ix',
@@ -417,7 +417,7 @@ describe('database/schema/snapshot/native/indices', () => {
     });
 
     it('folds oracle index parts: an expression part has no column, a descending part keeps it', () => {
-        const result = normalizeIndexRows('oracle', [
+        const result = normalizeSnapshotIndexRows('oracle', [
             {
                 table: 'T',
                 name: 'IX_F',

@@ -1,8 +1,8 @@
 import type { DataSourceOptions, QueryRunner } from 'typeorm';
-import type { CatalogueStatement, NativeColumn } from './types';
+import type { SnapshotCatalogueColumn, SnapshotCatalogueStatement } from './types';
 import { SchemaSnapshotError } from '../../../../errors/schema-snapshot';
-import { flag, readCatalogue, useSource } from './catalogue';
-import { decodeName, tokenize } from './tokens';
+import { readSnapshotCatalogue, toSnapshotFlag, useSnapshotSource } from './utils';
+import { decodeSnapshotName, tokenizeSnapshotExpression } from './tokens';
 
 /**
  * One catalogue row: one column of a table, with what typeorm misreads or leaves out.
@@ -30,7 +30,7 @@ type ColumnRow = {
 /**
  * Whether the reader of the driver reads the identity generation.
  */
-export function readsColumnIdentity(type: DataSourceOptions['type']): boolean {
+export function readsSnapshotColumnIdentity(type: DataSourceOptions['type']): boolean {
     return type === 'postgres' || type === 'cockroachdb' || type === 'oracle';
 }
 
@@ -46,10 +46,10 @@ export function readsColumnIdentity(type: DataSourceOptions['type']): boolean {
  * on cockroachdb). Columns the server adds on its own are marked `system`; an oracle column the
  * server generates (the expression of a function-based index) is left out.
  */
-export function buildColumnStatement(
+export function buildSnapshotColumnStatement(
     type: DataSourceOptions['type'],
     schema?: string,
-): CatalogueStatement | undefined {
+): SnapshotCatalogueStatement | undefined {
     switch (type) {
         case 'postgres':
         case 'cockroachdb': {
@@ -159,7 +159,7 @@ export function buildColumnStatement(
  * Whether the reader of the driver reads the enum labels. typeorm keeps the declaration order,
  * but splits cockroachdb labels at '|' and mysql ones at ','.
  */
-export function readsColumnLabels(type: DataSourceOptions['type']): boolean {
+export function readsSnapshotColumnLabels(type: DataSourceOptions['type']): boolean {
     return type === 'postgres' || type === 'cockroachdb' || type === 'mysql' || type === 'mariadb';
 }
 
@@ -169,7 +169,7 @@ export function readsColumnLabels(type: DataSourceOptions['type']): boolean {
  *
  * @throws SchemaSnapshotError when the column type does not read as such a list
  */
-export function readColumnTypeLabels(table: string, column: string, columnType: string): string[] {
+export function readSnapshotColumnTypeLabels(table: string, column: string, columnType: string): string[] {
     const match = /^(?:enum|set)\((.*)\)$/is.exec(columnType.trim());
     const labels: string[] = [];
     let rest = match?.[1];
@@ -200,7 +200,7 @@ export function readColumnTypeLabels(table: string, column: string, columnType: 
 
 function readLabels(table: string, column: string, labels: ColumnRow['labels']): string[] | null {
     if (typeof labels === 'string') {
-        return readColumnTypeLabels(table, column, labels);
+        return readSnapshotColumnTypeLabels(table, column, labels);
     }
 
     return labels && labels.length > 0 ? [...labels] : null;
@@ -211,19 +211,19 @@ function readLabels(table: string, column: string, labels: ColumnRow['labels']):
  * An expression is trimmed (oracle pads it), an oracle `DEFAULT ON NULL` identity reads
  * `BY DEFAULT ON NULL`, and the identity is kept only where it is read.
  */
-export function normalizeColumnRows(
+export function normalizeSnapshotColumnRows(
     type: DataSourceOptions['type'],
     rows: ColumnRow[],
-): Map<string, Map<string, NativeColumn>> {
-    const result = new Map<string, Map<string, NativeColumn>>();
-    const identity = readsColumnIdentity(type);
+): Map<string, Map<string, SnapshotCatalogueColumn>> {
+    const result = new Map<string, Map<string, SnapshotCatalogueColumn>>();
+    const identity = readsSnapshotColumnIdentity(type);
 
     for (const row of rows) {
-        const columns = result.get(row.table) ?? new Map<string, NativeColumn>();
+        const columns = result.get(row.table) ?? new Map<string, SnapshotCatalogueColumn>();
 
         result.set(row.table, columns);
 
-        if (flag(row.system)) {
+        if (toSnapshotFlag(row.system)) {
             columns.set(row.column, {
                 expression: null,
                 generatedType: null,
@@ -236,11 +236,11 @@ export function normalizeColumnRows(
         }
 
         const generated = row.generated ?? null;
-        const onNull = flag(row.defaultOnNull);
+        const onNull = toSnapshotFlag(row.defaultOnNull);
         const rowIdentity = row.identity && onNull ? `${row.identity} ON NULL` : row.identity ?? null;
 
         columns.set(row.column, {
-            ...readsColumnLabels(type) ? { enum: readLabels(row.table, row.column, row.labels) } : {},
+            ...readsSnapshotColumnLabels(type) ? { enum: readLabels(row.table, row.column, row.labels) } : {},
             expression: generated && typeof row.expression === 'string' ? row.expression.trim() : null,
             generatedType: generated,
             ...(identity ? { identity: rowIdentity } : {}),
@@ -267,7 +267,7 @@ const CLAUSE = /^(?:CONSTRAINT|INDEX|UNIQUE|INVERTED|VECTOR|FAMILY|CHECK|PRIMARY
  *
  * @throws SchemaSnapshotError
  */
-export function readOnUpdateClauses(table: string, statement: string): Map<string, string> {
+export function readSnapshotOnUpdateClauses(table: string, statement: string): Map<string, string> {
     const result = new Map<string, string>();
 
     for (const line of statement.split('\n').filter((part) => /^\s/.test(part))) {
@@ -278,7 +278,7 @@ export function readOnUpdateClauses(table: string, statement: string): Map<strin
             continue;
         }
 
-        const tokens = tokenize(text, 'cockroachdb');
+        const tokens = tokenizeSnapshotExpression(text, 'cockroachdb');
 
         if (!tokens) {
             if (/\bON\s+UPDATE\b/i.test(text)) {
@@ -306,7 +306,7 @@ export function readOnUpdateClauses(table: string, statement: string): Map<strin
         }
 
         const update = tokens.findIndex((token, i) => i > clauses[0] && /^UPDATE$/i.test(token.text));
-        const name = decodeName(first);
+        const name = decodeSnapshotName(first);
 
         result.set(name, tokens.slice(update + 1).map((token) => token.text).join('').trim());
     }
@@ -318,16 +318,16 @@ export function readOnUpdateClauses(table: string, statement: string): Map<strin
  * Read every column of the given tables, or undefined when the driver has no reader.
  * On cockroachdb the `ON UPDATE` expressions come from the `CREATE TABLE` statements.
  */
-export async function readNativeColumns(
+export async function readSnapshotColumns(
     queryRunner: QueryRunner,
     tables: string[],
-): Promise<Map<string, Map<string, NativeColumn>> | undefined> {
-    const { type, schema } = useSource(queryRunner);
-    const result = await readCatalogue(
+): Promise<Map<string, Map<string, SnapshotCatalogueColumn>> | undefined> {
+    const { type, schema } = useSnapshotSource(queryRunner);
+    const result = await readSnapshotCatalogue(
         queryRunner,
         tables,
-        buildColumnStatement(type, schema),
-        (rows: ColumnRow[]) => normalizeColumnRows(type, rows),
+        buildSnapshotColumnStatement(type, schema),
+        (rows: ColumnRow[]) => normalizeSnapshotColumnRows(type, rows),
     );
 
     if (!result || type !== 'cockroachdb') {
@@ -348,7 +348,7 @@ export async function readNativeColumns(
             continue;
         }
 
-        const clauses = readOnUpdateClauses(table, statement);
+        const clauses = readSnapshotOnUpdateClauses(table, statement);
 
         for (const [name, column] of result.get(table) ?? []) {
             column.onUpdate = clauses.get(name) ?? null;

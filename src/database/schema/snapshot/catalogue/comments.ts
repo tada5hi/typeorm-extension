@@ -1,6 +1,6 @@
 import type { DataSourceOptions, QueryRunner } from 'typeorm';
-import type { CatalogueStatement, NativeComments } from './types';
-import { readCatalogue, useSource } from './catalogue';
+import type { SnapshotCatalogueComments, SnapshotCatalogueStatement } from './types';
+import { readSnapshotCatalogue, useSnapshotSource } from './utils';
 
 /**
  * One catalogue row: the comment of a table (`column` null) or of one of its columns.
@@ -18,10 +18,10 @@ type CommentRow = {
  * typeorm reads no table comment on cockroachdb and no comment at all on mssql and oracle.
  * Mssql has no comment: the `MS_Description` extended property is the conventional one.
  */
-export function buildCommentStatement(
+export function buildSnapshotCommentStatement(
     type: DataSourceOptions['type'],
     schema?: string,
-): CatalogueStatement | undefined {
+): SnapshotCatalogueStatement | undefined {
     switch (type) {
         case 'cockroachdb': {
             return {
@@ -72,8 +72,8 @@ export function buildCommentStatement(
  * Fold comment rows into the table comment and the column comments per table.
  * An empty comment is no comment.
  */
-export function normalizeCommentRows(rows: CommentRow[]): Map<string, NativeComments> {
-    const result = new Map<string, NativeComments>();
+export function normalizeSnapshotCommentRows(rows: CommentRow[]): Map<string, SnapshotCatalogueComments> {
+    const result = new Map<string, SnapshotCatalogueComments>();
 
     for (const row of rows) {
         const entry = result.get(row.table) ?? { comment: null, columns: new Map<string, string>() };
@@ -98,11 +98,11 @@ export function normalizeCommentRows(rows: CommentRow[]): Map<string, NativeComm
  * Read the table and column comments of the given tables, or undefined when the driver has
  * no comment reader (typeorm's comments stay then).
  */
-export async function readNativeComments(
+export async function readSnapshotComments(
     queryRunner: QueryRunner,
     tables: string[],
-): Promise<Map<string, NativeComments> | undefined> {
-    const { type, schema } = useSource(queryRunner);
+): Promise<Map<string, SnapshotCatalogueComments> | undefined> {
+    const { type, schema } = useSnapshotSource(queryRunner);
 
-    return readCatalogue(queryRunner, tables, buildCommentStatement(type, schema), normalizeCommentRows);
+    return readSnapshotCatalogue(queryRunner, tables, buildSnapshotCommentStatement(type, schema), normalizeSnapshotCommentRows);
 }

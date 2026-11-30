@@ -1,13 +1,13 @@
 import type { DataSourceOptions, QueryRunner } from 'typeorm';
 import {
-    flag,
-    groupByName,
-    push,
-    readCatalogue,
-    readInformationSchemaColumns,
-    useSource,
-} from './catalogue';
-import type { CatalogueStatement } from './types';
+    groupSnapshotRowsByName,
+    pushSnapshotEntry,
+    readSnapshotCatalogue,
+    readSnapshotInformationSchemaColumns,
+    toSnapshotFlag,
+    useSnapshotSource,
+} from './utils';
+import type { SnapshotCatalogueStatement } from './types';
 import type { SchemaSnapshotIndex } from '../types';
 
 /**
@@ -45,7 +45,7 @@ function defaultStatisticsColumns(type: DataSourceOptions['type']): Set<string> 
 
 /**
  * The statement listing the indexes of the current schema (database for mysql), or
- * undefined for a driver without a native reader.
+ * undefined for a driver without a catalogue reader.
  *
  * Postgres lists only indexes that back no primary key, unique or exclusion constraint (`pg_constraint.conindid`
  * with `contype` p, u or x; a foreign key also points at the unique index it references, which must stay
@@ -57,11 +57,11 @@ function defaultStatisticsColumns(type: DataSourceOptions['type']): Set<string> 
  * constraint reader reports: typeorm loses their key order, direction, included columns and
  * (oracle) the expression of a function-based index.
  */
-export function buildIndexStatement(
+export function buildSnapshotIndexStatement(
     type: DataSourceOptions['type'],
     schema?: string,
     statistics: Set<string> = defaultStatisticsColumns(type),
-): CatalogueStatement | undefined {
+): SnapshotCatalogueStatement | undefined {
     switch (type) {
         case 'postgres':
         case 'cockroachdb': {
@@ -152,12 +152,12 @@ export function buildIndexStatement(
  * A postgres or cockroachdb index definition without the qualifier of its table
  * (`ON <schema>.`, cockroachdb `ON <database>.<schema>.`).
  */
-export function stripIndexQualifier(definition: string): string {
+export function stripSnapshotIndexQualifier(definition: string): string {
     return definition.replace(/^(CREATE (?:UNIQUE )?INDEX (?:"[^"]*"|\S+) ON )(?:ONLY )?(?:(?:"[^"]+"|[\w$]+)\.){1,2}/, '$1');
 }
 
 /**
- * Normalize the rows of a native index statement into snapshot indexes per table.
+ * Normalize the rows of a catalogue index statement into snapshot indexes per table.
  * A postgres definition loses its `ON <schema>.` qualifier (cockroachdb: `ON <database>.<schema>.`) and `isUnique` comes from it,
  * the key columns from `indkey` and `where` from `pg_get_expr(indpred)`;
  * mysql parts are folded per index in `seq_in_index` order (row order), a prefix part keeps its length (`a(10)`),
@@ -167,7 +167,7 @@ export function stripIndexQualifier(definition: string): string {
  * a disabled (mssql) or invisible (oracle) index and IGNORE_DUP_KEY (mssql); `where` is the mssql filter. An expression part
  * contributes no column name.
  */
-export function normalizeIndexRows(
+export function normalizeSnapshotIndexRows(
     type: DataSourceOptions['type'],
     rows: IndexRow[],
 ): Map<string, SchemaSnapshotIndex[]> {
@@ -175,9 +175,9 @@ export function normalizeIndexRows(
 
     if (type === 'postgres' || type === 'cockroachdb') {
         for (const row of rows) {
-            const definition = stripIndexQualifier(row.definition as string);
+            const definition = stripSnapshotIndexQualifier(row.definition as string);
 
-            push(result, row.table, {
+            pushSnapshotEntry(result, row.table, {
                 name: row.name,
                 columns: (row.columns ?? []).filter((column): column is string => typeof column === 'string'),
                 isUnique: /^CREATE UNIQUE INDEX /i.test(definition),
@@ -190,13 +190,13 @@ export function normalizeIndexRows(
         return result;
     }
 
-    const grouped = groupByName(rows);
+    const grouped = groupSnapshotRowsByName(rows);
 
     if (type === 'mssql' || type === 'oracle') {
         for (const parts of grouped) {
             const [first] = parts;
-            const keys = parts.filter((part) => !flag(part.included));
-            const included = parts.filter((part) => flag(part.included)).map((part) => part.column as string);
+            const keys = parts.filter((part) => !toSnapshotFlag(part.included));
+            const included = parts.filter((part) => toSnapshotFlag(part.included)).map((part) => part.column as string);
             // oracle keeps a descending part as the expression "COLUMN"
             const columnOf = (part: IndexRow) => {
                 if (!part.expression) {
@@ -208,20 +208,20 @@ export function normalizeIndexRows(
                 return match ? match[1] : undefined;
             };
 
-            push(result, first.table, {
+            pushSnapshotEntry(result, first.table, {
                 name: first.name,
                 columns: keys.map(columnOf).filter((column): column is string => !!column),
-                isUnique: flag(first.unique),
+                isUnique: toSnapshotFlag(first.unique),
                 where: first.where || null,
                 kind: null,
                 definition: `${first.type} (${keys.map((part) => {
                     const value = columnOf(part) ?? `(${(part.expression as string).trim()})`;
 
-                    return flag(part.descending) ? `${value} DESC` : value;
+                    return toSnapshotFlag(part.descending) ? `${value} DESC` : value;
                 }).join(', ')})${
                     included.length > 0 ? ` INCLUDE (${included.join(', ')})` : ''
-                }${flag(first.invisible) ? ` ${type === 'mssql' ? 'DISABLED' : 'INVISIBLE'}` : ''}${
-                    flag(first.ignoreDuplicates) ? ' IGNORE_DUP_KEY' : ''}`,
+                }${toSnapshotFlag(first.invisible) ? ` ${type === 'mssql' ? 'DISABLED' : 'INVISIBLE'}` : ''}${
+                    toSnapshotFlag(first.ignoreDuplicates) ? ' IGNORE_DUP_KEY' : ''}`,
             });
         }
 
@@ -233,7 +233,7 @@ export function normalizeIndexRows(
         const kinds: Record<string, 'spatial' | 'fulltext'> = { SPATIAL: 'spatial', FULLTEXT: 'fulltext' };
         const kind = kinds[first.type ?? ''] ?? null;
 
-        push(result, first.table, {
+        pushSnapshotEntry(result, first.table, {
             name: first.name,
             columns: parts.filter((part) => part.column).map((part) => part.column as string),
             isUnique: Number(first.unique) === 0,
@@ -260,16 +260,21 @@ export function normalizeIndexRows(
 
 /**
  * Read the indexes of the given tables from the catalogue, or undefined when the driver has
- * no native reader (typeorm's own indices stay then).
+ * no catalogue reader (typeorm's own indices stay then).
  */
-export async function readNativeIndices(
+export async function readSnapshotIndices(
     queryRunner: QueryRunner,
     tables: string[],
 ): Promise<Map<string, SchemaSnapshotIndex[]> | undefined> {
-    const { type, schema } = useSource(queryRunner);
+    const { type, schema } = useSnapshotSource(queryRunner);
     const statistics = type === 'mysql' || type === 'mariadb' ?
-        await readInformationSchemaColumns(queryRunner, 'STATISTICS') :
+        await readSnapshotInformationSchemaColumns(queryRunner, 'STATISTICS') :
         undefined;
 
-    return readCatalogue(queryRunner, tables, buildIndexStatement(type, schema, statistics), (rows: IndexRow[]) => normalizeIndexRows(type, rows));
+    return readSnapshotCatalogue(
+        queryRunner,
+        tables,
+        buildSnapshotIndexStatement(type, schema, statistics),
+        (rows: IndexRow[]) => normalizeSnapshotIndexRows(type, rows),
+    );
 }
