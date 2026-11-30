@@ -28,10 +28,41 @@ describe('database/schema/snapshot/tokens', () => {
         ]);
     });
 
-    it('reads a national literal on mssql only', () => {
+    it('reads a national literal on mssql and oracle only', () => {
         expect(texts('N\'it\'\'s  x\'', 'mssql')).toEqual(['word:N', 'literal:\'it\'\'s  x\'']);
-        expect(tokenizeSnapshotExpression('N\'x\'', 'oracle')).toBeUndefined();
+        expect(texts('n\'it\'\'s\'', 'oracle')).toEqual(['word:n', 'literal:\'it\'\'s\'']);
+        expect(tokenizeSnapshotExpression('N\'x\'', 'postgres')).toBeUndefined();
         expect(tokenizeSnapshotExpression('q\'[x]\'', 'mssql')).toBeUndefined();
+    });
+
+    it('reads oracle q-quoted literals with every delimiter', () => {
+        const quoted = [
+            'q\'[it\'s, ]\'',
+            'Q\'{it\'s, }\'',
+            'q\'(it\'s, )\'',
+            'q\'<it\'s, >\'',
+            'q\'!it\'s, !\'',
+            'q\'#it\'s, #\'',
+            'nq\'[it\'s, ]\'',
+            'NQ\'|it\'s, |\'',
+            'Nq\'(a)b)\'',
+        ];
+
+        for (const literal of quoted) {
+            const prefix = /^n?q/i.exec(literal)?.[0] as string;
+
+            expect(texts(`${literal}, x`, 'oracle')).toEqual([`word:${prefix}`, `literal:${literal.slice(prefix.length)}`, 'other:,', 'other: ', 'word:x']);
+        }
+
+        // a closing delimiter without the quote after it does not end the literal
+        expect(texts('q\'[a]b]\'', 'oracle')).toEqual(['word:q', 'literal:\'[a]b]\'']);
+        // a word ending in q is no prefix
+        expect(texts('aq\'x\'', 'oracle')).toEqual(['word:aq', 'literal:\'x\'']);
+        expect(tokenizeSnapshotExpression('q\'[x\'', 'oracle')).toBeUndefined();
+        expect(tokenizeSnapshotExpression('q\' x \'', 'oracle')).toBeUndefined();
+        expect(tokenizeSnapshotExpression('nq\'', 'oracle')).toBeUndefined();
+        // elsewhere a q-quote is refused
+        expect(tokenizeSnapshotExpression('nq\'[x]\'', 'postgres')).toBeUndefined();
     });
 
     it('reads dollar-quoted bodies', () => {

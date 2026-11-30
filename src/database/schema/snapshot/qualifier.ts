@@ -1,5 +1,6 @@
 import type { DataSourceOptions, QueryRunner } from 'typeorm';
 import { decodeSnapshotName, tokenizeSnapshotExpression } from './tokens';
+import type { SnapshotToken } from './types';
 
 /**
  * The schema a snapshot reads: postgres, cockroachdb and mssql `options.schema`, else the
@@ -51,7 +52,7 @@ export async function readSnapshotOwnSchema(queryRunner: QueryRunner): Promise<s
  * Remove the qualifier of the own schema (`app.`, `"app".`, `[app].`) from a definition: a
  * word or quoted identifier naming the schema, followed by a dot and a name, and not itself
  * after a dot. A quoted identifier is compared by the name it stands for (`[[app]]]` is the
- * schema `[app]`, `[app]` the schema `app`), a word as written. Literals and identifiers are
+ * schema `[app]`, `[app]` the schema `app`), a word as written (oracle: in upper case). Literals and identifiers are
  * tokens, so their content is never touched. Text whose quoting `tokenizeSnapshotExpression` can not read for
  * sure is returned unchanged (fail closed: a spurious difference across schemas, never a
  * literal changed).
@@ -64,7 +65,9 @@ export function stripSnapshotOwnQualifier(text: string, schema: string, type: Da
     }
 
     const isName = (index: number) => tokens[index]?.kind === 'word' || tokens[index]?.kind === 'identifier';
-    const isOwn = (index: number) => isName(index) && decodeSnapshotName(tokens[index]) === schema;
+    // oracle folds an unquoted name to upper case
+    const nameOf = (token: SnapshotToken) => (type === 'oracle' && token.kind === 'word' ? token.text.toUpperCase() : decodeSnapshotName(token));
+    const isOwn = (index: number) => isName(index) && nameOf(tokens[index]) === schema;
 
     return tokens.filter((token, i) => {
         const qualifier = isOwn(i) && tokens[i + 1]?.text === '.' && isName(i + 2) && tokens[i - 1]?.text !== '.';

@@ -62,6 +62,29 @@ function scanDollar(text: string, start: number): number | undefined {
 }
 
 /**
+ * The index after an oracle q-quoted literal whose quote is at `start` (`q'[...]'`, `q'!...!'`):
+ * the run up to the closing delimiter (`]`, `}`, `)`, `>` for an opening bracket, else the
+ * delimiter itself) followed by a quote. -1 when it does not end or the delimiter is whitespace.
+ */
+function scanQuoted(text: string, start: number): number {
+    const open = text[start + 1];
+
+    if (open === undefined || /\s/.test(open)) {
+        return -1;
+    }
+
+    const close = ({
+        '[': ']',
+        '{': '}',
+        '(': ')',
+        '<': '>',
+    } as Record<string, string>)[open] ?? open;
+    const end = text.indexOf(`${close}'`, start + 2);
+
+    return end === -1 ? -1 : end + 2;
+}
+
+/**
  * The index after a comment starting at `start`, -1 for one which can not be read for sure (an
  * unterminated block, a mysql or mariadb `/*!` or mariadb `/*M!` executable comment), or undefined when none starts there.
  * A line comment (`--`; mysql and mariadb: `--` and a space or control character, or `#`) runs to the end of the
@@ -108,7 +131,7 @@ function scanComment(text: string, start: number, type: DataSourceOptions['type'
 
 /**
  * Split a catalogue expression of the dialect into tokens, or undefined when its quoting can not
- * be told apart for sure: an oracle q-quote (`q'[...]'`), a national literal (`N'...'`, but on mssql), an
+ * be told apart for sure: a q-quote (`q'[...]'`, but on oracle), a national literal (`N'...'`, but on mssql and oracle), an
  * unterminated quote or comment, a mysql `/*!`
  * or mariadb `/*M!` executable comment, or a backtick outside mysql, mariadb and better-sqlite3. A comment is a
  * token of its own, kept as written. On mysql and mariadb (their default sql mode) a double
@@ -125,8 +148,9 @@ export function tokenizeSnapshotExpression(text: string, type: DataSourceOptions
     while (i < text.length) {
         const char = text[i];
         const previous = tokens.at(-1);
-        // a one letter prefix right before a quote: e'...', N'...', q'...'
-        const prefixed = previous?.kind === 'word' && previous.text.length === 1 && text[i - 1] === previous.text;
+        // a prefix right before a quote: e'...', N'...', q'...', oracle nq'...'
+        const prefixed = previous?.kind === 'word' && text.slice(i - previous.text.length, i) === previous.text;
+        const prefix = prefixed ? previous.text.toLowerCase() : '';
         const dollarEnd = dollar && char === '$' ? scanDollar(text, i) : undefined;
         const commentEnd = scanComment(text, i, type);
 
@@ -137,13 +161,22 @@ export function tokenizeSnapshotExpression(text: string, type: DataSourceOptions
 
             tokens.push({ kind: 'comment', text: text.slice(i, commentEnd) });
             i = commentEnd;
-        } else if (char === '\'' || (backslash && char === '"')) {
-            // mssql reads a national literal like any other
-            if (char === '\'' && prefixed && (type === 'mssql' ? /^q$/i : /^[qn]$/i).test(previous.text)) {
+        } else if (char === '\'' && type === 'oracle' && (prefix === 'q' || prefix === 'nq')) {
+            const end = scanQuoted(text, i);
+
+            if (end === -1) {
                 return undefined;
             }
 
-            const end = scan(text, i, char, backslash || (prefixed && /^e$/i.test(previous.text)));
+            tokens.push({ kind: 'literal', text: text.slice(i, end) });
+            i = end;
+        } else if (char === '\'' || (backslash && char === '"')) {
+            // mssql and oracle read a national literal like any other
+            if (char === '\'' && (prefix === 'q' || prefix === 'nq' || (prefix === 'n' && type !== 'mssql' && type !== 'oracle'))) {
+                return undefined;
+            }
+
+            const end = scan(text, i, char, backslash || prefix === 'e');
 
             if (end === -1) {
                 return undefined;

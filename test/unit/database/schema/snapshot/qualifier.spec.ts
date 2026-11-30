@@ -25,6 +25,14 @@ describe('database/schema/snapshot/qualifier', () => {
         expect(stripSnapshotOwnQualifier('"A""B"."F"("X")', 'A""B', 'oracle')).toBe('"A""B"."F"("X")');
     });
 
+    it('folds an unquoted oracle qualifier to upper case, as oracle does', () => {
+        expect(stripSnapshotOwnQualifier('SELECT a FROM tex.t, Tex.u', 'TEX', 'oracle')).toBe('SELECT a FROM t, u');
+        // a quoted name is exact: "tex" is another user
+        expect(stripSnapshotOwnQualifier('SELECT a FROM "tex".t', 'TEX', 'oracle')).toBe('SELECT a FROM "tex".t');
+        // elsewhere a word is compared as written
+        expect(stripSnapshotOwnQualifier('app.f(a)', 'APP', 'cockroachdb')).toBe('app.f(a)');
+    });
+
     it('keeps the text whole where its quoting can not be read for sure', () => {
         // each would shift a naive literal split, and the own prefix inside the later literal would go
         const unreadable: [string, 'mssql' | 'oracle' | 'mysql'][] = [

@@ -17,6 +17,7 @@ import { SNAPSHOT_PROBES } from '../../data/typeorm/snapshot-probes';
 import { COCKROACHDB_UNREAD_TRIGGERS, cockroachSchemaScript } from '../../data/typeorm/snapshot-probes/cockroachdb';
 import { mssqlComment, mssqlSchemaScript } from '../../data/typeorm/snapshot-probes/mssql';
 import { mysqlSchemaScript } from '../../data/typeorm/snapshot-probes/mysql';
+import { oracleSchemaScript } from '../../data/typeorm/snapshot-probes/oracle';
 import { POSTGRES_UNREAD_OBJECTS, postgresSchemaScript } from '../../data/typeorm/snapshot-probes/postgres';
 
 const driver = useIntegrationDriver();
@@ -92,22 +93,33 @@ function mssqlScope(schema?: string, collation?: string): ProbeScope {
 
 const MSSQL_SCOPE = mssqlScope();
 
+/**
+ * An oracle user (the snapshot reads the objects of the session user), with `create` run by
+ * the configured user after it exists.
+ */
+function oracleScope(user: string, create: string[] = []): ProbeScope {
+    return {
+        drop: [`DROP USER ${user} CASCADE`],
+        create: [
+            `CREATE USER ${user} IDENTIFIED BY "Snapshot1" QUOTA UNLIMITED ON users`,
+            'GRANT CREATE SESSION, CREATE TABLE, CREATE VIEW, CREATE SEQUENCE, CREATE PROCEDURE, CREATE TRIGGER, CREATE TYPE, ' +
+            `CREATE MATERIALIZED VIEW TO ${user}`,
+            ...create,
+        ],
+        options: { username: user, password: 'Snapshot1' },
+        session: [],
+    };
+}
+
+const ORACLE_SCOPE = oracleScope(SCOPE);
+
 const SCOPES: Record<Exclude<IntegrationDriver, 'mongodb'>, ProbeScope> = {
     postgres: POSTGRES_SCOPE,
     cockroachdb: COCKROACH_SCOPE,
     mysql: MYSQL_SCOPE,
     mariadb: MYSQL_SCOPE,
     mssql: MSSQL_SCOPE,
-    // the snapshot reads the objects of the session user
-    oracle: {
-        drop: [`DROP USER ${SCOPE} CASCADE`],
-        create: [
-            `CREATE USER ${SCOPE} IDENTIFIED BY "Snapshot1" QUOTA UNLIMITED ON users`,
-            `GRANT CREATE SESSION, CREATE TABLE, CREATE VIEW, CREATE SEQUENCE, CREATE PROCEDURE, CREATE TRIGGER, CREATE TYPE TO ${SCOPE}`,
-        ],
-        options: { username: SCOPE, password: 'Snapshot1' },
-        session: [],
-    },
+    oracle: ORACLE_SCOPE,
 };
 
 async function admin(statements: string[], tolerant: boolean) {
@@ -648,6 +660,138 @@ describe.runIf(supportsSchemaSnapshot(driver))(`src/database/schema/snapshot (${
 
             await expect(read).rejects.toThrow(SchemaSnapshotError);
             await expect(read).rejects.toThrow(message);
+        });
+    });
+    describe.runIf(driver === 'oracle')('oracle', () => {
+        const other = oracleScope(`${SCOPE}_b`);
+        const ext = `${SCOPE}_ext`;
+
+        afterAll(async () => {
+            await admin([...ORACLE_SCOPE.drop, ...other.drop, `DROP USER ${ext} CASCADE`], true);
+        });
+
+        it('snapshots an empty schema', async () => {
+            expect(await build(ORACLE_SCOPE, [])).toEqual({ objects: [] });
+        });
+
+        it('identical DDL as two users', async () => {
+            const a = await build(ORACLE_SCOPE, oracleSchemaScript(`${SCOPE}.`));
+            const b = await build(other, oracleSchemaScript(`${SCOPE}_b.`));
+
+            expect(compareSchemaSnapshots(a, b)).toEqual([]);
+            expect([...new Set(a.objects.map((object) => object.kind))].sort()).toEqual([
+                'column',
+                'comment',
+                'constraint',
+                'index',
+                'routine',
+                'sequence',
+                'table',
+                'trigger',
+                'type',
+                'view',
+            ]);
+            // no qualifier of the own user is left, neither generated names nor object ids
+            expect(a.objects.filter((object) => /snapshot_probe|SYS_|ISEQ\$\$/i.test(object.definition))).toEqual([]);
+        });
+
+        it('compares the owner of a foreign key target', async () => {
+            const scope = oracleScope(SCOPE, [
+                `CREATE USER ${ext} IDENTIFIED BY "Snapshot1" QUOTA UNLIMITED ON users`,
+                `CREATE TABLE ${ext}.p (id NUMBER PRIMARY KEY)`,
+                `GRANT REFERENCES ON ${ext}.p TO ${SCOPE}`,
+            ]);
+
+            await admin([`DROP USER ${ext} CASCADE`], true);
+
+            const a = await build(scope, ['CREATE TABLE p (id NUMBER PRIMARY KEY)', `CREATE TABLE t (r NUMBER CONSTRAINT t_r REFERENCES ${ext}.p (id))`]);
+            const b = await build(ORACLE_SCOPE, ['CREATE TABLE p (id NUMBER PRIMARY KEY)', 'CREATE TABLE t (r NUMBER CONSTRAINT t_r REFERENCES p (id))']);
+
+            expect(compareSchemaSnapshots(a, b)).toEqual([{
+                kind: 'constraint',
+                table: 'T',
+                name: 'T_R',
+                type: 'changed',
+                expected: `FOREIGN KEY ("R") REFERENCES "${ext.toUpperCase()}"."P" ("ID") ENABLE`,
+                actual: 'FOREIGN KEY ("R") REFERENCES "P" ("ID") ENABLE',
+            }]);
+        });
+
+        it('ignoreTables drops dependents', async () => {
+            const snapshot = await build(ORACLE_SCOPE, [
+                'CREATE TABLE legacy (id NUMBER GENERATED ALWAYS AS IDENTITY PRIMARY KEY, n NUMBER CONSTRAINT legacy_n CHECK (n > 0), c CLOB)',
+                'CREATE INDEX legacy_n_index ON legacy (n)',
+                'CREATE TRIGGER legacy_bump BEFORE INSERT ON legacy FOR EACH ROW BEGIN :NEW.n := 1; END;',
+                'COMMENT ON TABLE legacy IS \'old\'',
+                'COMMENT ON COLUMN legacy.n IS \'n\'',
+                'CREATE TABLE kept (legacy_id NUMBER CONSTRAINT kept_legacy REFERENCES legacy (id))',
+                'CREATE PROCEDURE touch AS BEGIN NULL; END;',
+            ], { ignoreTables: ['LEGACY'] });
+
+            expect(snapshot.objects.filter((object) => object.table === 'LEGACY' || (object.table === null && object.name.startsWith('LEGACY')))).toEqual([]);
+            expect(snapshot.objects).toContainEqual({
+                kind: 'constraint',
+                table: 'KEPT',
+                name: 'KEPT_LEGACY',
+                definition: 'FOREIGN KEY ("LEGACY_ID") REFERENCES "LEGACY" ("ID") ENABLE',
+            });
+            expect(snapshot.objects).toContainEqual(expect.objectContaining({ kind: 'routine', name: 'TOUCH' }));
+        });
+
+        it('refuses a schema holding a materialized view', async () => {
+            const read = build(ORACLE_SCOPE, ['CREATE TABLE t (id NUMBER PRIMARY KEY)', 'CREATE MATERIALIZED VIEW m AS SELECT id FROM t']);
+
+            await expect(read).rejects.toThrow(SchemaSnapshotError);
+            await expect(read).rejects.toThrow('materialized view M');
+        });
+
+        it('leaves the session as it was', async () => {
+            await admin(ORACLE_SCOPE.drop, true);
+            await admin(ORACLE_SCOPE.create, false);
+
+            const dataSource = new DataSource(createIntegrationDataSourceOptions([], ORACLE_SCOPE.options));
+
+            await dataSource.initialize();
+
+            const queryRunner = dataSource.createQueryRunner();
+            // of a table without rows: the insert below changes the segment of t
+            const ddl = async () => String(Object.values((await queryRunner.query('SELECT DBMS_METADATA.GET_DDL(\'TABLE\', \'U\') FROM dual'))[0])[0]);
+            const count = async () => Number(Object.values((await queryRunner.query('SELECT COUNT(*) FROM t'))[0])[0]);
+
+            try {
+                await queryRunner.query('CREATE TABLE t (id NUMBER PRIMARY KEY)');
+                await queryRunner.query('CREATE TABLE u (id NUMBER PRIMARY KEY)');
+
+                const before = await ddl();
+
+                await queryRunner.startTransaction();
+                await queryRunner.query('INSERT INTO t (id) VALUES (1)');
+
+                const snapshot = await getSchemaSnapshot(dataSource, { queryRunner });
+
+                expect(snapshot.objects).toContainEqual({
+                    kind: 'column',
+                    table: 'T',
+                    name: 'ID',
+                    definition: 'NUMBER',
+                });
+                // the transforms are back to their defaults (with segment attributes and the tablespace)
+                expect(before).toContain('TABLESPACE');
+                expect(await ddl()).toBe(before);
+                expect(queryRunner.isTransactionActive).toBe(true);
+                // neither committed nor rolled back: the row is there until the rollback
+                expect(await count()).toBe(1);
+
+                await queryRunner.rollbackTransaction();
+
+                expect(await count()).toBe(0);
+            } finally {
+                try {
+                    await queryRunner.release();
+                } finally {
+                    await dataSource.destroy();
+                }
+            }
         });
     });
 });

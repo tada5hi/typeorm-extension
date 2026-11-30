@@ -2,6 +2,7 @@ import type { DataSourceOptions } from 'typeorm';
 import { readCockroachSnapshot } from './cockroachdb/module';
 import { readMssqlSnapshot } from './mssql/module';
 import { readMysqlSnapshot } from './mysql/module';
+import { readOracleSnapshot } from './oracle/module';
 import { readPostgresSnapshot } from './postgres/module';
 import { readSqliteSnapshot } from './sqlite/module';
 import type { SnapshotReader } from './types';
@@ -15,5 +16,6 @@ export const READERS: Partial<Record<DataSourceOptions['type'], SnapshotReader>>
     mariadb: readMysqlSnapshot,
     mssql: readMssqlSnapshot,
     mysql: readMysqlSnapshot,
+    oracle: readOracleSnapshot,
     postgres: readPostgresSnapshot,
 };
