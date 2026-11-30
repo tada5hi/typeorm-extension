@@ -339,7 +339,8 @@ export const readMssqlSnapshot: SnapshotReader = async (context) => {
 
     add('comment', await query(statements.comments));
 
-    // the history table itself, and what belongs to it (its index and that index's comment are named after it)
+    // the history table itself, and what belongs to it (its index and that index's comment are
+    // named after it)
     return objects.map((object) => {
         const stand = renames.get(object.table ?? '');
 

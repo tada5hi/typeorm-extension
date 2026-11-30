@@ -40,7 +40,8 @@ const VERSION = 'SELECT CASE WHEN CAST(SERVERPROPERTY(\'EngineEdition\') AS int)
  * Objects of the kinds the reader does not read (`kind`, `name`): any object but a table, view,
  * module, constraint, sequence or synonym (a synonym is not compared), a stand-alone default,
  * memory-optimized, external, graph, file and partitioned tables, indexes but rowstore and
- * columnstore ones (xml, spatial, hash, ...), full-text indexes, numbered procedures, table and CLR types, xml schema collections.
+ * columnstore ones (xml, spatial, hash, ...), full-text indexes, numbered procedures, table and
+ * CLR types, xml schema collections.
  */
 const UNREAD = [
     'SELECT CASE WHEN o.type = \'D\' THEN \'default object\' ELSE LOWER(REPLACE(o.type_desc, \'_\', \' \')) END AS [kind], ' +

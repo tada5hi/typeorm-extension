@@ -3,7 +3,8 @@ import type { SnapshotToken } from './types';
 
 /**
  * The identifier quotes of a dialect (opening to closing). A bracket quotes a name on mssql and
- * better-sqlite3 only: elsewhere it is array punctuation (cockroachdb `ARRAY['x':::STRING]`, `STRING[]`).
+ * better-sqlite3 only: elsewhere it is array punctuation (cockroachdb `ARRAY['x':::STRING]`,
+ * `STRING[]`).
  */
 function quotesOf(type: DataSourceOptions['type']): Record<string, string> {
     switch (type) {
@@ -86,9 +87,10 @@ function scanQuoted(text: string, start: number): number {
 
 /**
  * The index after a comment starting at `start`, -1 for one which can not be read for sure (an
- * unterminated block, a mysql or mariadb `/*!` or mariadb `/*M!` executable comment), or undefined when none starts there.
- * A line comment (`--`; mysql and mariadb: `--` and a space or control character, or `#`) runs to the end of the
- * line, its line break included. A block comment nests on postgres, cockroachdb and mssql.
+ * unterminated block, a mysql or mariadb `/*!` or mariadb `/*M!` executable comment), or
+ * undefined when none starts there. A line comment (`--`; mysql and mariadb: `--` and a space or
+ * control character, or `#`) runs to the end of the line, its line break included. A block
+ * comment nests on postgres, cockroachdb and mssql.
  */
 function scanComment(text: string, start: number, type: DataSourceOptions['type']): number | undefined {
     const mysql = type === 'mysql' || type === 'mariadb';
@@ -131,9 +133,9 @@ function scanComment(text: string, start: number, type: DataSourceOptions['type'
 
 /**
  * Split a catalogue expression of the dialect into tokens, or undefined when its quoting can not
- * be told apart for sure: a q-quote (`q'[...]'`, but on oracle), a national literal (`N'...'`, but on mssql and oracle), an
- * unterminated quote or comment, a mysql `/*!`
- * or mariadb `/*M!` executable comment, or a backtick outside mysql, mariadb and better-sqlite3. A comment is a
+ * be told apart for sure: a q-quote (`q'[...]'`, but on oracle), a national literal (`N'...'`,
+ * but on mssql and oracle), an unterminated quote or comment, a mysql `/*!` or mariadb `/*M!`
+ * executable comment, or a backtick outside mysql, mariadb and better-sqlite3. A comment is a
  * token of its own, kept as written. On mysql and mariadb (their default sql mode) a double
  * quote opens a string literal and a backslash escapes the next character of one. A caller then
  * leaves the text untouched: misreading a literal could change what it compares.

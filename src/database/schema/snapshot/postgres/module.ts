@@ -208,8 +208,8 @@ function typeOf(row: TypeRow): SchemaSnapshotObject {
  * Objects an extension owns are left out. A partition goes with an excluded ancestor, a serial
  * sequence with its excluded owner. A schema holding an object of a kind not read (aggregate,
  * window function, operator, operator class or family, statistics object, foreign table, text
- * search object, conversion, shell or base type) is refused. The frame pins `search_path` to the schema
- * while this runs and strips the own qualifier from every definition but a comment.
+ * search object, conversion, shell or base type) is refused. The frame pins `search_path` to
+ * the schema while this runs and strips the own qualifier from every definition but a comment.
  */
 export const readPostgresSnapshot: SnapshotReader = async (context) => {
     const statements = buildPostgresStatements(context.schema);

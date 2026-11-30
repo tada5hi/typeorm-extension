@@ -52,10 +52,10 @@ export async function readSnapshotOwnSchema(queryRunner: QueryRunner): Promise<s
  * Remove the qualifier of the own schema (`app.`, `"app".`, `[app].`) from a definition: a
  * word or quoted identifier naming the schema, followed by a dot and a name, and not itself
  * after a dot. A quoted identifier is compared by the name it stands for (`[[app]]]` is the
- * schema `[app]`, `[app]` the schema `app`), a word as written (oracle: in upper case). Literals and identifiers are
- * tokens, so their content is never touched. Text whose quoting `tokenizeSnapshotExpression` can not read for
- * sure is returned unchanged (fail closed: a spurious difference across schemas, never a
- * literal changed).
+ * schema `[app]`, `[app]` the schema `app`), a word as written (oracle: in upper case).
+ * Literals and identifiers are tokens, so their content is never touched. Text whose quoting
+ * `tokenizeSnapshotExpression` can not read for sure is returned unchanged (fail closed: a
+ * spurious difference across schemas, never a literal changed).
  */
 export function stripSnapshotOwnQualifier(text: string, schema: string, type: DataSourceOptions['type']): string {
     const tokens = tokenizeSnapshotExpression(text, type);

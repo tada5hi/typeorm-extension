@@ -290,7 +290,8 @@ A baseline which forgets a hand-written index reports exactly that index as `mis
 The snapshot covers the current schema (postgres, cockroachdb and mssql: `options.schema` or the current one; mysql
 and mariadb: the database; oracle: the session user; better-sqlite3: `main`). The migrations and metadata tables are
 left out, with everything that belongs to them, and so is every table in `ignoreTables` (unqualified names), for a
-database other projects share. Objects an extension owns, objects the server ships and internal objects (oracle
+database other projects share. `ignoreTables` never exempts an object of a kind the reader does not read: another
+project's postgres foreign table, for instance, still refuses the snapshot. Objects an extension owns, objects the server ships and internal objects (oracle
 `BIN$` and `SYS_` segments, postgres internal triggers, sqlite `sqlite_*`) are left out too.
 
 How the definitions are normalized:

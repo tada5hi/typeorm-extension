@@ -234,8 +234,10 @@ async function readTriggers(
  *
  * The catalogue prints canonical whitespace, so text is only trimmed. It qualifies names with
  * the database and schema: the own database is removed here, the frame strips the own schema
- * (inside a routine body or a `REGCLASS` literal this reader strips both). A comment on another object kind refuses the snapshot. Everything of an
- * excluded table goes with it, a sequence it owns too.
+ * (inside a routine body or a `REGCLASS` literal this reader strips both). A comment on another
+ * object kind refuses the snapshot, as does a cluster lacking a catalogue table, column or
+ * function the reader needs. Everything of an excluded table goes with it, a sequence it owns
+ * too.
  */
 export const readCockroachSnapshot: SnapshotReader = async (context: SnapshotReadContext) => {
     const statements = buildCockroachStatements(context.schema);
@@ -248,7 +250,8 @@ export const readCockroachSnapshot: SnapshotReader = async (context: SnapshotRea
         } catch (error) {
             const { code, driverError } = error as { code?: string, driverError?: { code?: string } };
 
-            // an undefined table, column or function: an older cluster (no procedure statements before v23.2)
+            // an undefined table, column or function: an older cluster (procedure statements
+            // arrived in v23.2)
             if (['42P01', '42703', '42883'].includes(code ?? driverError?.code ?? '')) {
                 throw SchemaSnapshotError.notReadable('schema', `cockroachdb ${version} lacks a catalogue table, column or function: ` +
                     `${(error as Error).message}`);

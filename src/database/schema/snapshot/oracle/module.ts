@@ -211,8 +211,9 @@ function tableOf(name: string, text: string, generated: Set<string>): SchemaSnap
  * it selects from, which are compared.
  *
  * A name the server generated (`SYS_C...` constraints and their indexes, lob segments,
- * `SYS_P...` partitions) is `#`, in a key and in every table and index definition. Identity sequences, lob indexes and
- * the secondary tables of a domain index are part of what they belong to. A schema holding an
+ * `SYS_P...` partitions) is `#`, in a key and in every table and index definition. Identity
+ * sequences, lob indexes and the secondary tables of a domain index are part of what they
+ * belong to. A schema holding an
  * object of a kind not read (see the unread statement) is refused. The frame strips the own
  * owner from every definition but a comment.
  */
