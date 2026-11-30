@@ -366,8 +366,6 @@ Known spurious differences (never a false equal):
   quoting, `INTEGER` against `integer`) differ.
 - A cockroachdb routine is keyed by its arguments as printed, parameter names and defaults included, so renaming a
   parameter is reported as one routine missing and one extra rather than changed.
-- On mssql, a comment on an index of a history table the server named is keyed by the index's object id, so it
-  differs between two databases.
 - Oracle compares `BUILD DEFERRED` against `BUILD IMMEDIATE` of a materialized view.
 - A postgres collation copied from another (`FROM "C"`) differs from an explicitly written equivalent.
 - Dropping a user column named `rowid` on cockroachdb leaves the implicit key column named `rowid_1`, which differs

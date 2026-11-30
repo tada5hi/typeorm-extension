@@ -347,7 +347,7 @@ export const readMssqlSnapshot: SnapshotReader = async (context) => {
 
     add('comment', await query(statements.comments));
 
-    // the history table itself, and what belongs to it (its index is named after it)
+    // the history table itself, and what belongs to it (its index and that index's comment are named after it)
     return objects.map((object) => {
         const stand = renames.get(object.table ?? '');
 
@@ -355,10 +355,22 @@ export const readMssqlSnapshot: SnapshotReader = async (context) => {
             return { ...object, name: renames.get(object.name) as string };
         }
 
-        return stand ? {
+        if (!stand) {
+            return object;
+        }
+
+        let { name } = object;
+
+        if (object.kind === 'index' && name === `ix_${object.table}`) {
+            name = `ix_${stand}`;
+        } else if (object.kind === 'comment' && name === `index.ix_${object.table}`) {
+            name = `index.ix_${stand}`;
+        }
+
+        return {
             ...object,
             table: stand,
-            name: object.kind === 'index' && object.name === `ix_${object.table}` ? `ix_${stand}` : object.name,
-        } : object;
+            name,
+        };
     });
 };

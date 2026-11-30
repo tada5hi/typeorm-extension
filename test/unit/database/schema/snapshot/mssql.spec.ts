@@ -253,6 +253,11 @@ describe('database/schema/snapshot/mssql', () => {
             ],
             columns: [column(generated, 'id'), column('t', generated)],
             indexes: [index(generated, `ix_${generated}`, { type: 'CLUSTERED', keys: '[e], [s]' })],
+            comments: [{
+                table: generated,
+                name: `index.ix_${generated}`,
+                definition: 'archive',
+            }],
         })).toEqual([
             object('table', null, 'doc', 'SYSTEM_VERSIONING = ON (HISTORY_TABLE = [#history(doc)], HISTORY_RETENTION_PERIOD = INFINITE)'),
             object('table', null, '#history(doc)', ''),
@@ -261,6 +266,7 @@ describe('database/schema/snapshot/mssql', () => {
             object('column', '#history(doc)', 'id', 'int NULL'),
             object('column', 't', generated, 'int NULL'),
             object('index', '#history(doc)', 'ix_#history(doc)', 'CLUSTERED INDEX ([e], [s])'),
+            object('comment', '#history(doc)', 'index.ix_#history(doc)', 'archive'),
         ]);
     });
 
