@@ -341,8 +341,33 @@ describe('database/schema/snapshot/mysql', () => {
         ['sql_quote_show_create', { quoted: 0 }],
         ['MYSQL323', { mode: 'MYSQL323,HIGH_NOT_PRECEDENCE' }],
         ['MYSQL40', { mode: 'MYSQL40,HIGH_NOT_PRECEDENCE' }],
+        ['NO_BACKSLASH_ESCAPES', { mode: 'STRICT_TRANS_TABLES,NO_BACKSLASH_ESCAPES' }],
     ])('refuses a session whose %s changes what SHOW CREATE prints', async (_, session) => {
         await expect(read({ session })).rejects.toThrow(SchemaSnapshotError);
+    });
+
+    it.each([
+        ['TRIGGER', 'SQL Original Statement', { table: 't', order: 1 }],
+        ['PROCEDURE', 'Create Procedure', {}],
+        ['FUNCTION', 'Create Function', {}],
+    ])('refuses a %s created under NO_BACKSLASH_ESCAPES', async (type, column, row) => {
+        const objects = read({
+            objects: [{
+                type,
+                name: 'x',
+                ...row,
+            }],
+            shows: {
+                [`SHOW CREATE ${type} \`x\``]: {
+                    [column]: `CREATE ${type} x SELECT 'a\\', '  b'`,
+                    sql_mode: 'STRICT_TRANS_TABLES,NO_BACKSLASH_ESCAPES',
+                    collation_connection: 'utf8mb4_unicode_ci',
+                },
+            },
+        });
+
+        await expect(objects).rejects.toThrow(SchemaSnapshotError);
+        await expect(objects).rejects.toThrow('NO_BACKSLASH_ESCAPES');
     });
 
     it('refuses a mysql session hiding generated invisible primary keys', async () => {

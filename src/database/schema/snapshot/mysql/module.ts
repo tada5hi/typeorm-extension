@@ -29,9 +29,11 @@ const SHOW: Record<string, [string, SchemaSnapshotObjectKind]> = {
 
 /**
  * Session sql modes under which `SHOW CREATE` quotes names with `"` or leaves options out
- * (mariadb `MYSQL323` and `MYSQL40` print `TYPE=` without charset, collation and index comments).
+ * (mariadb `MYSQL323` and `MYSQL40` print `TYPE=` without charset, collation and index comments),
+ * and `NO_BACKSLASH_ESCAPES`, under which a backslash in a literal is no escape: the text is
+ * tokenized with backslash escapes, so a literal ending in `\` would swallow the text after it.
  */
-const MODES = /\b(?:ANSI_QUOTES|NO_FIELD_OPTIONS|NO_KEY_OPTIONS|NO_TABLE_OPTIONS|MYSQL323|MYSQL40)\b/;
+const MODES = /\b(?:ANSI_QUOTES|NO_FIELD_OPTIONS|NO_KEY_OPTIONS|NO_TABLE_OPTIONS|MYSQL323|MYSQL40|NO_BACKSLASH_ESCAPES)\b/;
 
 /**
  * A literal, a quoted name, the start of an executable comment (mariadb: also `/*M!`) or a
@@ -223,8 +225,9 @@ async function isGipkShown(context: SnapshotReadContext): Promise<boolean> {
  * - mariadb sequences (the statement holds no current value).
  *
  * Events, mariadb packages and mysql JavaScript libraries refuse the snapshot, as does a
- * session whose sql mode makes `SHOW CREATE` quote names with `"` or leave options out, and a
- * server lacking a catalogue column the listing reads. The frame strips the own database
+ * session whose sql mode makes `SHOW CREATE` quote names with `"` or leave options out, a
+ * session or a trigger or routine under `NO_BACKSLASH_ESCAPES`, and a server lacking a
+ * catalogue column the listing reads. The frame strips the own database
  * qualifier. Everything of an excluded table goes with it.
  */
 export const readMysqlSnapshot: SnapshotReader = async (context: SnapshotReadContext) => {
@@ -305,6 +308,12 @@ export const readMysqlSnapshot: SnapshotReader = async (context: SnapshotReadCon
                 definition: textOf(tokensOf(text, type, kind), type),
             });
         } else {
+            // the body is read with backslash escapes: one written without them can be misread
+            if (kind !== 'view' && /\bNO_BACKSLASH_ESCAPES\b/.test(String(show.sql_mode))) {
+                throw SchemaSnapshotError.notReadable(kind, `the ${row.type} ${name} was created under NO_BACKSLASH_ESCAPES, ` +
+                    'whose literals the snapshot can not read for sure');
+            }
+
             const order = kind === 'trigger' ? `[action_order=${row.order}]` : '';
             const settings = kind === 'view' ?
                 `[collation_connection=${show.collation_connection}]` :

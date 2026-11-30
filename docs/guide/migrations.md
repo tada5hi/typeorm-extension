@@ -324,8 +324,8 @@ throws for:
   (checked cluster-wide); a trigger whose name needs quotes (v24.3 can not show it); triggers of a table the user
   has no privilege on.
 - mysql and mariadb: an event, a mariadb package or a mysql JavaScript library; a session with `ANSI_QUOTES`,
-  `NO_FIELD_OPTIONS`, `NO_KEY_OPTIONS`, `NO_TABLE_OPTIONS`, `MYSQL323` or `MYSQL40` in its `sql_mode`, or with
-  `sql_quote_show_create` off; mysql with `show_gipk_in_create_table_and_information_schema` off; a definition the
+  `NO_FIELD_OPTIONS`, `NO_KEY_OPTIONS`, `NO_TABLE_OPTIONS`, `MYSQL323`, `MYSQL40` or `NO_BACKSLASH_ESCAPES` in its
+  `sql_mode`, or with `sql_quote_show_create` off; a trigger or routine created under `NO_BACKSLASH_ESCAPES`; mysql with `show_gipk_in_create_table_and_information_schema` off; a definition the
   user can not see; a server lacking a catalogue column the reader needs.
 - mssql: an object kind it does not read (memory-optimized, external, graph, file and partitioned tables, xml,
   spatial and hash indexes, full-text indexes, numbered procedures, table and CLR types, xml schema collections,
@@ -372,8 +372,11 @@ Known spurious differences (never a false equal):
   from a table built without it.
 - A qualifier strip which can not read the quoting leaves the text alone, and a word equal to the own schema followed
   by a dot (an alias `app` in database `app`) is read as a qualifier. Keep the own schema qualifier out of routine
-  and view bodies to compare across schemas. Mysql literals are read with backslash escapes, also under
-  `NO_BACKSLASH_ESCAPES`.
+  and view bodies to compare across schemas.
+
+Known gap (a false equal is possible): mysql and mariadb record no `sql_mode` for a view, and its text is read with
+backslash escapes. A view created under `NO_BACKSLASH_ESCAPES` with a literal ending in `\` can have whitespace in a
+later literal collapsed, so two views differing only there compare equal. Create views without that mode.
 
 Session notes: a query runner is one session, so a second snapshot on a runner which still reads one throws a
 `SchemaSnapshotError`. A given query runner is used and never released; a transaction on it is neither committed nor
