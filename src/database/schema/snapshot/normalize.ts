@@ -1,0 +1,95 @@
+import type { DataSourceOptions } from 'typeorm';
+import { SchemaSnapshotError } from '../../../errors/schema-snapshot';
+import { tokenizeSnapshotExpression } from './tokens';
+import type { SchemaSnapshotObject, SnapshotReadContext  } from './types';
+
+/**
+ * Collapse every whitespace run outside literals, quoted identifiers and comments to one
+ * space, and trim. Text whose quoting can not be read for sure is returned unchanged.
+ */
+export function collapseWhitespace(text: string, type: DataSourceOptions['type']): string {
+    const tokens = tokenizeSnapshotExpression(text, type);
+
+    if (!tokens) {
+        return text;
+    }
+
+    let out = '';
+
+    for (const token of tokens) {
+        if (token.kind !== 'other' || !/\s/.test(token.text)) {
+            out += token.text;
+        } else if (!out.endsWith(' ')) {
+            out += ' ';
+        }
+    }
+
+    return out.trim();
+}
+
+/**
+ * Split the body of a `CREATE TABLE (...)` at its top-level commas (not inside a literal, a
+ * quoted identifier, parentheses or array brackets) into trimmed elements.
+ *
+ * @throws SchemaSnapshotError when the quoting of the body can not be read for sure (a comment,
+ * for instance): a wrong split would compare the wrong elements.
+ */
+export function splitElements(body: string, type: DataSourceOptions['type']): string[] {
+    const tokens = tokenizeSnapshotExpression(body, type);
+
+    if (!tokens) {
+        throw SchemaSnapshotError.notReadable('table', `the elements of the table definition can not be told apart for sure: ${body}`);
+    }
+
+    const elements: string[] = [''];
+    let depth = 0;
+
+    for (const token of tokens) {
+        if (token.kind === 'other' && (token.text === '(' || token.text === '[')) {
+            depth++;
+        } else if (token.kind === 'other' && (token.text === ')' || token.text === ']')) {
+            depth--;
+        }
+
+        if (depth === 0 && token.kind === 'other' && token.text === ',') {
+            elements.push('');
+        } else {
+            elements[elements.length - 1] += token.text;
+        }
+    }
+
+    return elements.map((element) => element.trim()).filter((element) => element.length > 0);
+}
+
+/**
+ * A mysql / mariadb identifier for a `SHOW CREATE ...` statement, which takes no parameters.
+ */
+export function escapeMysqlIdentifier(name: string): string {
+    return `\`${name.replaceAll('`', '``')}\``;
+}
+
+/**
+ * Whether a table is left out of the snapshot (migrations, metadata or `ignoreTables`), with
+ * every object belonging to it.
+ */
+export function isExcluded(context: Pick<SnapshotReadContext, 'excluded'>, table: string): boolean {
+    return context.excluded.has(table);
+}
+
+function compareText(a: string, b: string): number {
+    if (a < b) {
+        return -1;
+    }
+
+    return a > b ? 1 : 0;
+}
+
+/**
+ * The objects sorted by kind, then name, then definition (so equal keys sort the same way
+ * every time).
+ */
+export function sortSnapshotObjects(objects: SchemaSnapshotObject[]): SchemaSnapshotObject[] {
+    return [...objects].sort((a, b) => compareText(a.kind, b.kind) ||
+        compareText(a.name, b.name) ||
+        compareText(a.definition, b.definition));
+}

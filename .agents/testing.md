@@ -43,11 +43,7 @@ Not every driver can do everything, so `test/data/typeorm/integration.ts` expose
 | `supportsRowLock` | mongodb | `withLockedEntity` refuses it with a `DriverError` (typeorm emits no row lock there) |
 | `supportsSearchSchema` | all but postgres/cockroachdb/mssql | no `driver.searchSchema` |
 | `supportsSearchPathOption` | all but postgres | no `search_path` option |
-| `supportsSnapshotSchemas` | all but postgres | two schemas compare equal (verified on postgres only) |
 | `supportsSchemaSnapshot` | mongodb | no relational schema |
-| `supportsInvisibleColumns` | all but mysql/mariadb/oracle | no `INVISIBLE` |
-| `supportsNotVisibleColumns` | all but cockroachdb | snapshot refuses `NOT VISIBLE` |
-| `supportsSystemVersioning` | all but mariadb | no system versioning |
 | `supportsMigrationBaseline` | all but postgres/mysql/mariadb | the baseline runner (and the snapshot adoption case) is verified there only |
 
 ```bash

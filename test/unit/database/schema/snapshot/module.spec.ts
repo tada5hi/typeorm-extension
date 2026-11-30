@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { DataSourceOptions } from 'typeorm';
+import type { DataSourceOptions, QueryRunner } from 'typeorm';
 import { DataSource, EntitySchema } from 'typeorm';
 import {
     afterEach,
@@ -9,13 +9,14 @@ import {
     it,
     vi,
 } from 'vitest';
+import type { SchemaSnapshotObject } from '../../../../../src';
 import {
     DriverError,
     SchemaSnapshotError,
-    compareSchemaSnapshots,
     getSchemaSnapshot,
 } from '../../../../../src';
-import { CreateWidget1700000000001 } from '../../../../data/typeorm/migration-baseline/legacy/create-widget';
+import type { SnapshotReadContext, SnapshotReader } from '../../../../../src/database/schema/snapshot/types';
+import { READERS } from '../../../../../src/database/schema/snapshot/readers';
 
 const directory = path.join(import.meta.dirname, '..', '..', '..', '..', '..', 'writable', 'schema-snapshot');
 
@@ -39,283 +40,215 @@ function optionsOf(database: string, extra: Partial<DataSourceOptions> = {}): Da
     } as DataSourceOptions;
 }
 
-async function exec(database: string, statements: string[]) {
-    const dataSource = new DataSource(optionsOf(database));
+/**
+ * Register a reader for a driver (the driver readers come with their own tasks) and record its contexts.
+ */
+function register(type: DataSourceOptions['type'], read: SnapshotReader = async () => []): SnapshotReadContext[] {
+    const contexts: SnapshotReadContext[] = [];
 
-    await dataSource.initialize();
+    READERS[type] = async (context) => {
+        contexts.push(context);
 
-    for (const statement of statements) {
-        await dataSource.query(statement);
-    }
+        return read(context);
+    };
 
-    await dataSource.destroy();
+    return contexts;
 }
 
-const FIXTURE = [
-    'CREATE TABLE "team" ("id" integer PRIMARY KEY NOT NULL, "name" varchar(64) NOT NULL DEFAULT (\'x\'), CONSTRAINT "UQ_team_name" UNIQUE ("name"))',
-    'CREATE TABLE "member" ("id" integer NOT NULL, "slug" varchar NOT NULL, "teamId" integer, "age" integer, CONSTRAINT "PK_member" PRIMARY KEY ("id", "slug"), CONSTRAINT "CK_member_age" CHECK ("age" > 0), CONSTRAINT "FK_member_team" FOREIGN KEY ("teamId") REFERENCES "team" ("id") ON DELETE CASCADE ON UPDATE NO ACTION)',
-    'CREATE INDEX "IDX_member_age" ON "member" ("age")',
-    'CREATE UNIQUE INDEX "IDX_member_team_slug" ON "member" ("teamId", "slug") WHERE "age" IS NOT NULL',
-];
-
 afterEach(() => {
+    for (const type of Object.keys(READERS)) {
+        delete READERS[type as DataSourceOptions['type']];
+    }
+
     for (const file of files.splice(0)) {
         fs.rmSync(file, { force: true });
     }
+
+    vi.restoreAllMocks();
 });
 
 describe('database/schema/snapshot', () => {
-    it('reads columns, primary key, indices, uniques, checks and foreign keys', async () => {
-        const database = databaseFile();
-
-        await exec(database, FIXTURE);
-
-        const snapshot = await getSchemaSnapshot(optionsOf(database));
-
-        expect(snapshot.views).toEqual([]);
-        expect(snapshot.tables.map((table) => table.name)).toEqual(['member', 'team']);
-
-        const [member, team] = snapshot.tables;
-
-        expect(member.primaryKey?.columns).toEqual(['id', 'slug']);
-        expect(member.columns.map((column) => column.name)).toEqual(['age', 'id', 'slug', 'teamId']);
-        expect(member.columns.find((column) => column.name === 'teamId')).toMatchObject({
-            isNullable: true,
-            length: null,
-            default: null,
-            enum: null,
-            enumName: null,
-            isArray: false,
-            generatedIdentity: null,
-            comment: null,
-            onUpdate: null,
-            spatialFeatureType: null,
-            srid: null,
-            options: null,
-        });
-        expect(member.comment).toBeNull();
-        expect(member.exclusions).toEqual([]);
-        expect(member.checks).toEqual([expect.objectContaining({ name: 'CK_member_age' })]);
-        expect(member.checks[0].expression).toContain('age');
-        expect(member.foreignKeys).toEqual([{
-            name: 'FK_member_team',
-            columns: ['teamId'],
-            referencedTable: 'team',
-            referencedColumns: ['id'],
-            onDelete: 'CASCADE',
-            onUpdate: 'NO ACTION',
-            deferrable: null,
-            definition: null,
-        }]);
-        expect(member.indices).toEqual(expect.arrayContaining([
-            {
-                name: 'IDX_member_age',
-                columns: ['age'],
-                isUnique: false,
-                where: null,
-                kind: null,
-                definition: null,
-            },
-            expect.objectContaining({
-                name: 'IDX_member_team_slug',
-                columns: ['teamId', 'slug'],
-                isUnique: true,
-            }),
-        ]));
-
-        expect(team.columns.find((column) => column.name === 'name')).toMatchObject({
-            length: '64',
-            isNullable: false,
-        });
-        expect(team.uniques.some((unique) => unique.columns.join() === 'name')).toBe(true);
-    });
-
-    it('keeps the enum labels in declaration order', async () => {
-        const read = async (labels: string) => {
-            const database = databaseFile();
-
-            await exec(database, [`CREATE TABLE "t" ("a" varchar CHECK( "a" IN (${labels}) ))`]);
-
-            return getSchemaSnapshot(optionsOf(database));
-        };
-
-        const expected = await read('\'low\',\'high\'');
-
-        expect(expected.tables[0].columns[0].enum).toEqual(['low', 'high']);
-        expect(compareSchemaSnapshots(expected, await read('\'low\',\'high\''))).toEqual([]);
-        expect(compareSchemaSnapshots(expected, await read('\'high\',\'low\''))).toEqual([
-            expect.objectContaining({ path: 'tables.t.columns.a.enum', kind: 'changed' }),
-        ]);
-    });
-
-    it('sorts key columns where no catalogue key reader exists', async () => {
-        const database = databaseFile();
-
-        await exec(database, [
-            'CREATE TABLE "pair" ("b" integer NOT NULL, "a" integer NOT NULL, "d" integer, "c" integer, ' +
-            'CONSTRAINT "PK_pair" PRIMARY KEY ("b", "a"), CONSTRAINT "UQ_pair" UNIQUE ("d", "c"))',
-        ]);
-
-        const [pair] = (await getSchemaSnapshot(optionsOf(database))).tables;
-
-        expect(pair.primaryKey).toEqual({
-            columns: ['a', 'b'],
-            deferrable: null,
-            definition: null,
-        });
-        expect(pair.uniques.find((unique) => unique.columns.length === 2)?.columns).toEqual(['c', 'd']);
-    });
-
-    it('throws a DriverError for a driver without a catalogue reader', async () => {
-        await expect(getSchemaSnapshot({ type: 'mongodb' } as DataSourceOptions))
-            .rejects.toThrow(DriverError);
+    it('refuses an unsupported driver with DriverError', async () => {
+        await expect(getSchemaSnapshot({ type: 'mongodb' } as DataSourceOptions)).rejects.toThrow(DriverError);
         await expect(getSchemaSnapshot({ type: 'mongodb' } as DataSourceOptions))
             .rejects.toThrow('The driver mongodb is not supported yet.');
-    });
 
-    it('refuses a table name with a dot and keeps it whole as a referenced table', async () => {
+        // refused before connecting: the file is never created
         const database = databaseFile();
 
-        await exec(database, [
-            'CREATE TABLE "a.item" ("id" integer PRIMARY KEY NOT NULL)',
-            'CREATE TABLE "item" ("id" integer PRIMARY KEY NOT NULL, "r" integer, ' +
-            'CONSTRAINT "FK_item" FOREIGN KEY ("r") REFERENCES "a.item" ("id"))',
+        await expect(getSchemaSnapshot(optionsOf(database))).rejects.toThrow(DriverError);
+        expect(fs.existsSync(database)).toBe(false);
+    });
+
+    it('hands the reader the schema and the excluded tables', async () => {
+        const contexts = register('better-sqlite3');
+
+        await getSchemaSnapshot(optionsOf(databaseFile()), { ignoreTables: ['legacy'] });
+        await getSchemaSnapshot(optionsOf(databaseFile(), { migrationsTableName: 'm', metadataTableName: 'meta' }));
+
+        expect(contexts.map(({ schema, excluded }) => ({ schema, excluded: [...excluded].sort() }))).toEqual([
+            { schema: 'main', excluded: ['legacy', 'migrations', 'typeorm_metadata'] },
+            { schema: 'main', excluded: ['m', 'meta'] },
         ]);
-
-        await expect(getSchemaSnapshot(optionsOf(database))).rejects.toThrow(SchemaSnapshotError);
-        await expect(getSchemaSnapshot(optionsOf(database))).rejects.toThrow('a.item');
-
-        const snapshot = await getSchemaSnapshot(optionsOf(database), { ignoreTables: ['a.item'] });
-
-        expect(snapshot.tables.map((table) => table.name)).toEqual(['item']);
-        expect(snapshot.tables[0].foreignKeys[0].referencedTable).toBe('a.item');
     });
 
-    it('refuses a better-sqlite3 table with a generated column, whose expression it can not read', async () => {
-        const database = databaseFile();
+    it('sorts the objects by kind, then name, and leaves sqlite text as written', async () => {
+        const objects: SchemaSnapshotObject[] = [
+            {
+                kind: 'view',
+                name: 'v',
+                definition: 'SELECT main.x FROM t',
+            },
+            {
+                kind: 'column',
+                name: 't.b',
+                definition: 'integer',
+            },
+            {
+                kind: 'table',
+                name: 't',
+                definition: '',
+            },
+            {
+                kind: 'column',
+                name: 't.a',
+                definition: 'integer',
+            },
+        ];
 
-        await exec(database, [
-            // typeorm reads the expression from its metadata table, where raw DDL records none
-            'CREATE TABLE "typeorm_metadata" ("type" varchar NOT NULL, "database" varchar, "schema" varchar, "table" varchar, "name" varchar, "value" text)',
-            'CREATE TABLE "gen" ("a" integer, "b" integer GENERATED ALWAYS AS ("a" + 1) VIRTUAL)',
-            'CREATE TABLE "plain" ("a" integer)',
+        register('better-sqlite3', async () => objects);
+
+        const snapshot = await getSchemaSnapshot(optionsOf(databaseFile()));
+
+        expect(snapshot.objects.map((object) => `${object.kind}:${object.name}`)).toEqual([
+            'column:t.a',
+            'column:t.b',
+            'table:t',
+            'view:v',
         ]);
-
-        await expect(getSchemaSnapshot(optionsOf(database))).rejects.toThrow(SchemaSnapshotError);
-        await expect(getSchemaSnapshot(optionsOf(database))).rejects.toThrow('generated column(s) b');
-
-        const snapshot = await getSchemaSnapshot(optionsOf(database), { ignoreTables: ['gen'] });
-
-        expect(snapshot.tables.map((table) => table.name)).toEqual(['plain']);
-        expect(snapshot.tables[0].columns[0].options).toBeNull();
+        expect(snapshot.objects[3].definition).toBe('SELECT main.x FROM t');
     });
 
-    it('omits schema and database qualifiers', async () => {
-        const database = databaseFile();
+    it('snapshots an empty schema', async () => {
+        register('better-sqlite3');
 
-        await exec(database, FIXTURE);
-
-        const snapshot = await getSchemaSnapshot(optionsOf(database));
-
-        for (const table of snapshot.tables) {
-            expect(table.name).not.toContain('.');
-
-            for (const foreignKey of table.foreignKeys) {
-                expect(foreignKey.referencedTable).not.toContain('.');
-            }
-        }
+        expect(await getSchemaSnapshot(optionsOf(databaseFile()))).toEqual({ objects: [] });
     });
 
-    it('excludes the migrations and metadata tables', async () => {
-        const database = databaseFile();
-        const dataSource = new DataSource(optionsOf(database, { migrations: [CreateWidget1700000000001] }));
+    it('strips the own qualifier and pins the search path on postgres', async () => {
+        const statements: string[] = [];
+        const queryRunner = {
+            connection: { options: { type: 'postgres', schema: 'app' } },
+            async query(sql: string) {
+                statements.push(sql);
 
-        await dataSource.initialize();
-        await dataSource.runMigrations();
-        await dataSource.destroy();
+                return sql === 'SHOW search_path' ? [{ search_path: 'public' }] : [];
+            },
+        } as unknown as QueryRunner;
+        const dataSource = new DataSource({ type: 'postgres', schema: 'app' });
 
-        const snapshot = await getSchemaSnapshot(optionsOf(database));
-        const names = snapshot.tables.map((table) => table.name);
+        Object.defineProperty(dataSource, 'isInitialized', { value: true });
 
-        expect(names.length).toBeGreaterThan(0);
-        expect(names).not.toContain('migrations');
-        expect(names).not.toContain('typeorm_metadata');
-    });
+        const contexts = register('postgres', async () => {
+            expect(statements).toHaveLength(2);
 
-    it('ignoreTables excludes a foreign table', async () => {
-        const database = databaseFile();
+            return [
+                {
+                    kind: 'routine',
+                    name: 'f(integer)',
+                    definition: 'CREATE FUNCTION app.f(a integer) RETURNS integer AS $$ SELECT app.g(a) $$',
+                },
+                {
+                    kind: 'index',
+                    name: 't.i',
+                    definition: 'CREATE INDEX i ON app.t USING btree (other.h(a), \'app.x\')',
+                },
+            ];
+        });
 
-        await exec(database, FIXTURE);
+        const snapshot = await getSchemaSnapshot(dataSource, { queryRunner });
 
-        const snapshot = await getSchemaSnapshot(optionsOf(database), { ignoreTables: ['team'] });
-
-        expect(snapshot.tables.map((table) => table.name)).toEqual(['member']);
-    });
-
-    it('sorts every list', async () => {
-        const database = databaseFile();
-
-        await exec(database, [
-            'CREATE TABLE "zeta" ("z" integer, "a" integer, "m" integer)',
-            'CREATE INDEX "IDX_b" ON "zeta" ("m")',
-            'CREATE INDEX "IDX_a" ON "zeta" ("a")',
-            'CREATE TABLE "alpha" ("id" integer)',
+        expect(contexts[0].schema).toBe('app');
+        expect(snapshot.objects.map((object) => object.definition)).toEqual([
+            'CREATE INDEX i ON t USING btree (other.h(a), \'app.x\')',
+            'CREATE FUNCTION f(a integer) RETURNS integer AS $$ SELECT app.g(a) $$',
         ]);
-
-        const snapshot = await getSchemaSnapshot(optionsOf(database));
-
-        expect(snapshot.tables.map((table) => table.name)).toEqual(['alpha', 'zeta']);
-        expect(snapshot.tables[1].columns.map((column) => column.name)).toEqual(['a', 'm', 'z']);
-        expect(snapshot.tables[1].indices.map((index) => index.name)).toEqual(['IDX_a', 'IDX_b']);
-    });
-
-    it('is read-only', async () => {
-        const database = databaseFile();
-
-        const snapshot = await getSchemaSnapshot(optionsOf(database, {
-            synchronize: true,
-            migrationsRun: true,
-            entities: [new EntitySchema({ name: 'gadget', columns: { id: { type: Number, primary: true } } })],
-        }));
-
-        expect(snapshot.tables).toEqual([]);
-        expect(snapshot.views).toEqual([]);
-
-        const check = new DataSource(optionsOf(database));
-
-        await check.initialize();
-
-        const rows = await check.query('SELECT name FROM sqlite_master WHERE type = \'table\'');
-
-        await check.destroy();
-
-        expect(rows).toEqual([]);
+        // read, pinned and restored
+        expect(statements).toEqual([
+            'SHOW search_path',
+            'SELECT set_config(\'search_path\', quote_ident($1), false)',
+            'SELECT set_config(\'search_path\', $1, false)',
+        ]);
     });
 
     it('uses a given query runner without releasing it', async () => {
-        const database = databaseFile();
-
-        await exec(database, FIXTURE);
-
-        const dataSource = new DataSource(optionsOf(database));
+        const contexts = register('better-sqlite3');
+        const dataSource = new DataSource(optionsOf(databaseFile()));
 
         await dataSource.initialize();
 
         const queryRunner = dataSource.createQueryRunner();
 
-        const snapshot = await getSchemaSnapshot(dataSource, { queryRunner });
+        try {
+            await getSchemaSnapshot(dataSource, { queryRunner });
 
-        expect(snapshot.tables).toHaveLength(2);
-        expect(queryRunner.isReleased).toBe(false);
+            expect(contexts[0].queryRunner).toBe(queryRunner);
+            expect(queryRunner.isReleased).toBe(false);
+            expect(dataSource.isInitialized).toBe(true);
+        } finally {
+            await queryRunner.release();
+            await dataSource.destroy();
+        }
+    });
 
-        await queryRunner.release();
-        await dataSource.destroy();
+    it('refuses overlapping reads on one query runner', async () => {
+        const { promise: paused, resolve: resume } = Promise.withResolvers<void>();
+
+        register('better-sqlite3', async () => {
+            await paused;
+
+            return [];
+        });
+
+        const dataSource = new DataSource(optionsOf(databaseFile()));
+
+        await dataSource.initialize();
+
+        const queryRunner = dataSource.createQueryRunner();
+
+        try {
+            const first = getSchemaSnapshot(dataSource, { queryRunner });
+
+            await expect(getSchemaSnapshot(dataSource, { queryRunner })).rejects.toThrow(SchemaSnapshotError);
+            await expect(getSchemaSnapshot(dataSource, { queryRunner })).rejects.toThrow('already reading');
+
+            resume();
+
+            expect(await first).toEqual({ objects: [] });
+            // free again once the first read is done
+            expect(await getSchemaSnapshot(dataSource, { queryRunner })).toEqual({ objects: [] });
+        } finally {
+            await queryRunner.release();
+            await dataSource.destroy();
+        }
+    });
+
+    it('notReadable when a reader throws it', async () => {
+        register('better-sqlite3', async () => {
+            throw SchemaSnapshotError.notReadable('trigger', 'the server lacks pg_trigger.tgparentid (version 12)');
+        });
+
+        const destroy = vi.spyOn(DataSource.prototype, 'destroy');
+        const promise = getSchemaSnapshot(optionsOf(databaseFile()));
+
+        await expect(promise).rejects.toThrow(SchemaSnapshotError);
+        await expect(promise).rejects.toThrow('trigger');
+        await expect(promise).rejects.toThrow('pg_trigger.tgparentid (version 12)');
+        expect(destroy).toHaveBeenCalledTimes(1);
     });
 
     it('destroys an owned data source when releasing its query runner fails', async () => {
-        const database = databaseFile();
-
-        await exec(database, FIXTURE);
+        register('better-sqlite3');
 
         const create = DataSource.prototype.createQueryRunner;
         const destroy = vi.spyOn(DataSource.prototype, 'destroy');
@@ -333,60 +266,29 @@ describe('database/schema/snapshot', () => {
             return runner;
         });
 
-        try {
-            await expect(getSchemaSnapshot(optionsOf(database))).rejects.toThrow('release failed');
-            expect(destroy).toHaveBeenCalledTimes(1);
-        } finally {
-            vi.restoreAllMocks();
-        }
+        await expect(getSchemaSnapshot(optionsOf(databaseFile()))).rejects.toThrow('release failed');
+        expect(destroy).toHaveBeenCalledTimes(1);
     });
 
-    it('does not read views without a metadata table', async () => {
+    it('is read-only', async () => {
+        register('better-sqlite3');
+
         const database = databaseFile();
 
-        await exec(database, FIXTURE);
+        await getSchemaSnapshot(optionsOf(database, {
+            synchronize: true,
+            migrationsRun: true,
+            entities: [new EntitySchema({ name: 'gadget', columns: { id: { type: Number, primary: true } } })],
+        }));
 
-        const dataSource = new DataSource(optionsOf(database));
+        const check = new DataSource(optionsOf(database));
 
-        await dataSource.initialize();
+        await check.initialize();
 
-        const queryRunner = dataSource.createQueryRunner();
-        const getViews = vi.spyOn(queryRunner, 'getViews');
+        const rows = await check.query('SELECT name FROM sqlite_master WHERE type = \'table\'');
 
-        const snapshot = await getSchemaSnapshot(dataSource, { queryRunner });
+        await check.destroy();
 
-        expect(getViews).not.toHaveBeenCalled();
-        expect(snapshot.views).toEqual([]);
-
-        await queryRunner.release();
-        await dataSource.destroy();
-    });
-
-    it('reads views recorded in the metadata table and leaves the metadata table out', async () => {
-        const database = databaseFile();
-        const Gadget = new EntitySchema({
-            name: 'gadget',
-            columns: { id: { type: Number, primary: true }, label: { type: String } },
-        });
-        const GadgetView = new EntitySchema({
-            name: 'gadget_view',
-            expression: 'SELECT "id", "label" FROM "gadget"',
-            columns: { id: { type: Number, primary: true } },
-            type: 'view',
-        } as any);
-
-        const source = new DataSource(optionsOf(database, { entities: [Gadget, GadgetView], synchronize: true }));
-
-        await source.initialize();
-        await source.destroy();
-
-        const snapshot = await getSchemaSnapshot(optionsOf(database));
-
-        expect(snapshot.tables.map((table) => table.name)).toEqual(['gadget']);
-        expect(snapshot.views).toEqual([{
-            name: 'gadget_view',
-            expression: 'SELECT "id", "label" FROM "gadget"',
-            materialized: false,
-        }]);
+        expect(rows).toEqual([]);
     });
 });

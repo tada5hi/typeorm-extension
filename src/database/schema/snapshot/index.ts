@@ -1,3 +1,10 @@
 export * from './compare';
 export * from './module';
-export * from './types';
+// by name: types.ts also holds the internal reader and token types
+export type {
+    SchemaSnapshot,
+    SchemaSnapshotDifference,
+    SchemaSnapshotObject,
+    SchemaSnapshotObjectKind,
+    SchemaSnapshotOptions,
+} from './types';

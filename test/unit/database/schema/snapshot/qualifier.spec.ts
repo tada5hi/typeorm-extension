@@ -1,9 +1,8 @@
 import type { QueryRunner } from 'typeorm';
 import { describe, expect, it } from 'vitest';
-import { readSnapshotOwnSchema, stripSnapshotOwnQualifier } from '../../../../../../src/database/schema/snapshot/catalogue/qualifier';
-import { tokenizeSnapshotExpression } from '../../../../../../src/database/schema/snapshot/catalogue/tokens';
+import { readSnapshotOwnSchema, stripSnapshotOwnQualifier } from '../../../../../src/database/schema/snapshot/qualifier';
 
-describe('database/schema/snapshot/catalogue/qualifier', () => {
+describe('database/schema/snapshot/qualifier', () => {
     it('removes the own schema in each quoting style', () => {
         expect(stripSnapshotOwnQualifier('(st = \'b\'::rv_s1.st)', 'rv_s1', 'cockroachdb')).toBe('(st = \'b\'::st)');
         expect(stripSnapshotOwnQualifier('([rv_s1].[rv_f]([a]))', 'rv_s1', 'mssql')).toBe('([rv_f]([a]))');
@@ -54,25 +53,12 @@ describe('database/schema/snapshot/catalogue/qualifier', () => {
         expect(stripSnapshotOwnQualifier('"x TEX.y" > 0', 'TEX', 'oracle')).toBe('"x TEX.y" > 0');
     });
 
-    it('reads a bracket as a quote on mssql only', () => {
-        expect(tokenizeSnapshotExpression('[a\'b]', 'mssql')).toBeUndefined();
-        expect(tokenizeSnapshotExpression('ARRAY[\'x\':::STRING]:::STRING[]', 'cockroachdb')?.map((token) => token.text)).toEqual([
-            'ARRAY',
-            '[',
-            '\'x\'',
-            ':',
-            ':',
-            ':',
-            'STRING',
-            ']',
-            ':',
-            ':',
-            ':',
-            'STRING',
-            '[',
-            ']',
-        ]);
+    it('keeps a mssql bracket and an array bracket apart', () => {
         expect(stripSnapshotOwnQualifier('ARRAY[\'app.x\':::app.t]', 'app', 'cockroachdb')).toBe('ARRAY[\'app.x\':::t]');
+    });
+
+    it('leaves a dollar-quoted body alone', () => {
+        expect(stripSnapshotOwnQualifier('$f$ SELECT app.x $f$ app.y', 'app', 'postgres')).toBe('$f$ SELECT app.x $f$ y');
     });
 
     it('reads the oracle owner the user views describe, whatever the configured schema', async () => {
@@ -88,5 +74,31 @@ describe('database/schema/snapshot/catalogue/qualifier', () => {
 
         expect(await readSnapshotOwnSchema(runner)).toBe('APP');
         expect(statements).toEqual(['SELECT sys_context(\'USERENV\', \'CURRENT_USER\') AS "schema" FROM dual']);
+    });
+
+    it('reads the schema of each driver', async () => {
+        const read = async (options: Record<string, unknown>, row: Record<string, unknown> = { schema: 'own' }) => {
+            const statements: string[] = [];
+            const runner = {
+                connection: { options },
+                async query(sql: string) {
+                    statements.push(sql);
+
+                    return [row];
+                },
+            } as unknown as QueryRunner;
+
+            return { schema: await readSnapshotOwnSchema(runner), statements };
+        };
+
+        expect(await read({ type: 'postgres', schema: 'app' })).toEqual({ schema: 'app', statements: [] });
+        expect(await read({ type: 'postgres' })).toEqual({ schema: 'own', statements: ['SELECT current_schema() AS "schema"'] });
+        expect(await read({ type: 'cockroachdb' })).toEqual({ schema: 'own', statements: ['SELECT current_schema() AS "schema"'] });
+        expect(await read({ type: 'mssql' })).toEqual({ schema: 'own', statements: ['SELECT SCHEMA_NAME() AS [schema]'] });
+        expect(await read({ type: 'mysql', schema: 'ignored' })).toEqual({ schema: 'own', statements: ['SELECT DATABASE() AS `schema`'] });
+        expect(await read({ type: 'mariadb' })).toEqual({ schema: 'own', statements: ['SELECT DATABASE() AS `schema`'] });
+        expect(await read({ type: 'better-sqlite3' })).toEqual({ schema: 'main', statements: [] });
+        expect(await read({ type: 'mongodb' })).toEqual({ schema: undefined, statements: [] });
+        expect((await read({ type: 'postgres' }, { schema: null })).schema).toBeUndefined();
     });
 });
