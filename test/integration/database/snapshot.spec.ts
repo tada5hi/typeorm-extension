@@ -15,6 +15,7 @@ import {
 } from '../../data/typeorm/integration';
 import { SNAPSHOT_PROBES } from '../../data/typeorm/snapshot-probes';
 import { COCKROACHDB_UNREAD_TRIGGERS, cockroachSchemaScript } from '../../data/typeorm/snapshot-probes/cockroachdb';
+import { mssqlComment, mssqlSchemaScript } from '../../data/typeorm/snapshot-probes/mssql';
 import { mysqlSchemaScript } from '../../data/typeorm/snapshot-probes/mysql';
 import { POSTGRES_UNREAD_OBJECTS, postgresSchemaScript } from '../../data/typeorm/snapshot-probes/postgres';
 
@@ -72,18 +73,27 @@ function mysqlScope(database: string): ProbeScope {
 
 const MYSQL_SCOPE = mysqlScope(SCOPE);
 
+/**
+ * A mssql database (a query runner keeps no session outside a transaction: the data source
+ * connects to it), read in `schema` (`dbo` unless named, else created).
+ */
+function mssqlScope(schema?: string): ProbeScope {
+    return {
+        drop: [`DROP DATABASE IF EXISTS ${SCOPE}`],
+        create: [`CREATE DATABASE ${SCOPE}`, ...(schema ? [`EXEC ${SCOPE}.sys.sp_executesql N'CREATE SCHEMA ${schema}'`] : [])],
+        options: { database: SCOPE, ...(schema ? { schema } : {}) },
+        session: [],
+    };
+}
+
+const MSSQL_SCOPE = mssqlScope();
+
 const SCOPES: Record<Exclude<IntegrationDriver, 'mongodb'>, ProbeScope> = {
     postgres: POSTGRES_SCOPE,
     cockroachdb: COCKROACH_SCOPE,
     mysql: MYSQL_SCOPE,
     mariadb: MYSQL_SCOPE,
-    // a mssql query runner keeps no session outside a transaction: connect to the database
-    mssql: {
-        drop: [`DROP DATABASE IF EXISTS ${SCOPE}`],
-        create: [`CREATE DATABASE ${SCOPE}`],
-        options: { database: SCOPE },
-        session: [],
-    },
+    mssql: MSSQL_SCOPE,
     // the snapshot reads the objects of the session user
     oracle: {
         drop: [`DROP USER ${SCOPE} CASCADE`],
@@ -485,6 +495,97 @@ describe.runIf(supportsSchemaSnapshot(driver))(`src/database/schema/snapshot (${
             ]);
 
             await expect(read).rejects.toThrow(SchemaSnapshotError);
+        });
+    });
+
+    describe.runIf(driver === 'mssql')('mssql', () => {
+        afterAll(async () => {
+            await admin(MSSQL_SCOPE.drop, true);
+        });
+
+        it('snapshots an empty schema', async () => {
+            expect(await build(MSSQL_SCOPE, [])).toEqual({ objects: [] });
+        });
+
+        it('identical DDL in two schemas', async () => {
+            const a = await build(mssqlScope('app'), mssqlSchemaScript('app'));
+            const b = await build(mssqlScope('other'), mssqlSchemaScript('other'));
+
+            expect(compareSchemaSnapshots(a, b)).toEqual([]);
+            expect([...new Set(a.objects.map((object) => object.kind))].sort()).toEqual([
+                'column',
+                'comment',
+                'constraint',
+                'index',
+                'routine',
+                'sequence',
+                'table',
+                'trigger',
+                'type',
+                'view',
+            ]);
+            // no qualifier of the own schema is left
+            expect(a.objects.filter((object) => object.kind !== 'comment' && /\bapp\b/.test(object.definition))).toEqual([]);
+        });
+
+        it('ignoreTables drops dependents', async () => {
+            const snapshot = await build(MSSQL_SCOPE, [
+                'CREATE TABLE legacy (id int IDENTITY PRIMARY KEY, n int CONSTRAINT legacy_n CHECK (n > 0) DEFAULT 1)',
+                'CREATE INDEX legacy_n_index ON legacy (n)',
+                'CREATE TRIGGER legacy_bump ON legacy AFTER INSERT AS SET NOCOUNT ON',
+                mssqlComment('dbo', 'old', ['TABLE', 'legacy']),
+                mssqlComment('dbo', 'n', ['TABLE', 'legacy'], ['COLUMN', 'n']),
+                mssqlComment('dbo', 'bump', ['TABLE', 'legacy'], ['TRIGGER', 'legacy_bump']),
+                mssqlComment('dbo', 'by n', ['TABLE', 'legacy'], ['INDEX', 'legacy_n_index']),
+                'CREATE TABLE kept (legacy_id int CONSTRAINT kept_legacy REFERENCES legacy (id))',
+                'CREATE PROCEDURE touch AS SELECT 1',
+            ], { ignoreTables: ['legacy'] });
+
+            expect(snapshot.objects.filter((object) => object.table === 'legacy' || (object.table === null && object.name.startsWith('legacy')))).toEqual([]);
+            expect(snapshot.objects).toContainEqual({
+                kind: 'constraint',
+                table: 'kept',
+                name: 'kept_legacy',
+                definition: 'FOREIGN KEY ([legacy_id]) REFERENCES [legacy] ([id]) ON DELETE NO ACTION ON UPDATE NO ACTION',
+            });
+            expect(snapshot.objects).toContainEqual(expect.objectContaining({ kind: 'routine', name: 'touch' }));
+        });
+
+        it.each([
+            { name: 'table type', statements: ['CREATE TYPE rows AS TABLE (a int)'] },
+            { name: 'stand-alone default', statements: ['CREATE DEFAULT zero AS 0'] },
+            { name: 'rule', statements: ['CREATE RULE positive AS @v > 0'] },
+            { name: 'xml schema collection', statements: ['CREATE XML SCHEMA COLLECTION xs AS N\'<xsd:schema xmlns:xsd="http://www.w3.org/2001/XMLSchema"/>\''] },
+            {
+                name: 'partitioned table',
+                statements: [
+                    'CREATE PARTITION FUNCTION pf (int) AS RANGE LEFT FOR VALUES (10)',
+                    'CREATE PARTITION SCHEME ps AS PARTITION pf ALL TO ([PRIMARY])',
+                    'CREATE TABLE t (a int) ON ps (a)',
+                ],
+            },
+            { name: 'graph table', statements: ['CREATE TABLE n (a int) AS NODE'] },
+            {
+                name: 'spatial index',
+                statements: [
+                    'CREATE TABLE t (id int PRIMARY KEY, g geometry)',
+                    'CREATE SPATIAL INDEX s ON t (g) WITH (BOUNDING_BOX = (0, 0, 10, 10))',
+                ],
+            },
+            { name: 'xml index', statements: ['CREATE TABLE t (id int PRIMARY KEY, x xml)', 'CREATE PRIMARY XML INDEX x ON t (x)'] },
+            { name: 'encrypted module', statements: ['CREATE PROCEDURE secret WITH ENCRYPTION AS SELECT 1'] },
+            { name: 'ledger table', statements: ['CREATE TABLE t (a int) WITH (LEDGER = ON (APPEND_ONLY = ON))'] },
+            {
+                name: 'column bound to a rule of another schema',
+                statements: [
+                    'CREATE SCHEMA ext',
+                    'CREATE TABLE t (a int)',
+                    'CREATE RULE ext.positive AS @v > 0',
+                    'EXEC sp_bindrule \'ext.positive\', \'t.a\'',
+                ],
+            },
+        ])('refuses a schema holding a $name', async ({ statements }) => {
+            await expect(build(MSSQL_SCOPE, statements)).rejects.toThrow(SchemaSnapshotError);
         });
     });
 });

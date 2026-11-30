@@ -19,7 +19,7 @@ describe('database/schema/snapshot/normalize', () => {
         const texts: [string, Parameters<typeof collapseWhitespace>[1]][] = [
             ['a  /* open', 'mssql'],
             ['a  =  \'open', 'mssql'],
-            ['a  =  N\'x  y\'', 'mssql'],
+            ['a  =  N\'x  y\'', 'oracle'],
             ['a  /*!50100  b */  c', 'mysql'],
         ];
 

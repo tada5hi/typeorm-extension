@@ -1,5 +1,6 @@
 import type { DataSourceOptions } from 'typeorm';
 import { readCockroachSnapshot } from './cockroachdb/module';
+import { readMssqlSnapshot } from './mssql/module';
 import { readMysqlSnapshot } from './mysql/module';
 import { readPostgresSnapshot } from './postgres/module';
 import { readSqliteSnapshot } from './sqlite/module';
@@ -12,6 +13,7 @@ export const READERS: Partial<Record<DataSourceOptions['type'], SnapshotReader>>
     'better-sqlite3': readSqliteSnapshot,
     cockroachdb: readCockroachSnapshot,
     mariadb: readMysqlSnapshot,
+    mssql: readMssqlSnapshot,
     mysql: readMysqlSnapshot,
     postgres: readPostgresSnapshot,
 };

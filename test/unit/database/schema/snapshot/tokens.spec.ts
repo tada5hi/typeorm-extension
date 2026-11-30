@@ -28,6 +28,12 @@ describe('database/schema/snapshot/tokens', () => {
         ]);
     });
 
+    it('reads a national literal on mssql only', () => {
+        expect(texts('N\'it\'\'s  x\'', 'mssql')).toEqual(['word:N', 'literal:\'it\'\'s  x\'']);
+        expect(tokenizeSnapshotExpression('N\'x\'', 'oracle')).toBeUndefined();
+        expect(tokenizeSnapshotExpression('q\'[x]\'', 'mssql')).toBeUndefined();
+    });
+
     it('reads dollar-quoted bodies', () => {
         expect(texts('$f$ it\'s $f$', 'postgres')).toEqual(['literal:$f$ it\'s $f$']);
         expect(texts('AS $$ a -- b $$;', 'cockroachdb')).toEqual([
