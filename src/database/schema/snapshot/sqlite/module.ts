@@ -94,7 +94,7 @@ async function readTable(context: SnapshotReadContext, row: ObjectRow): Promise<
             objects.push({
                 kind: 'constraint',
                 table: row.name,
-                name: name ? decodeSnapshotName(name) : '#',
+                name: name ? nameOf(name) : '#',
                 definition: name ? textOf(after, 'better-sqlite3') : textOf([head, ...rest], 'better-sqlite3'),
             });
         } else {

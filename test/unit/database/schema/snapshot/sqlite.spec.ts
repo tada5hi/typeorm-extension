@@ -403,6 +403,12 @@ describe('database/schema/snapshot/sqlite', () => {
         expect(value.objects.find((object) => object.table === 'a b' && object.name === 'x y')?.definition).toBe('UNIQUE ("A.b")');
     });
 
+    it('decodes a single-quoted constraint name', async () => {
+        const value = await snapshot(['CREATE TABLE t (a integer, b integer, CONSTRAINT \'uq\' UNIQUE (a), CONSTRAINT \'it\'\'s\' CHECK (b > 0))']);
+
+        expect(value.objects.filter((object) => object.kind === 'constraint').map((object) => object.name).sort()).toEqual(['it\'s', 'uq']);
+    });
+
     it('reads a virtual table as a whole', async () => {
         const value = await snapshot(['CREATE VIRTUAL TABLE v USING fts5(a, b)', 'CREATE VIRTUAL TABLE w USING fts4(a)']);
 
