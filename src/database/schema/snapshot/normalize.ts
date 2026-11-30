@@ -19,7 +19,8 @@ export function collapseWhitespace(text: string, type: DataSourceOptions['type']
     for (const token of tokens) {
         if (token.kind !== 'other' || !/\s/.test(token.text)) {
             out += token.text;
-        } else if (!out.endsWith(' ')) {
+        } else if (!/\s$/.test(out)) {
+            // after a line comment its line break stands in for the run
             out += ' ';
         }
     }
@@ -31,8 +32,10 @@ export function collapseWhitespace(text: string, type: DataSourceOptions['type']
  * Split the body of a `CREATE TABLE (...)` at its top-level commas (not inside a literal, a
  * quoted identifier, parentheses or array brackets) into trimmed elements.
  *
- * @throws SchemaSnapshotError when the quoting of the body can not be read for sure (a comment,
- * for instance): a wrong split would compare the wrong elements.
+ * Comments are kept with the element they stand in.
+ *
+ * @throws SchemaSnapshotError when the quoting of the body can not be read for sure (an
+ * unterminated comment, for instance): a wrong split would compare the wrong elements.
  */
 export function splitElements(body: string, type: DataSourceOptions['type']): string[] {
     const tokens = tokenizeSnapshotExpression(body, type);

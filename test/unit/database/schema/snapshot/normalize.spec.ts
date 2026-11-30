@@ -15,14 +15,15 @@ describe('database/schema/snapshot/normalize', () => {
     });
 
     it('leaves text untouched when it cannot tokenize', () => {
-        const texts = [
-            'a  -- it\'s\n  = \'x  y\'',
-            'a  /* c */  b',
-            'a  =  \'open',
+        const texts: [string, Parameters<typeof collapseWhitespace>[1]][] = [
+            ['a  /* open', 'mssql'],
+            ['a  =  \'open', 'mssql'],
+            ['a  =  N\'x  y\'', 'mssql'],
+            ['a  /*!50100  b */  c', 'mysql'],
         ];
 
-        for (const text of texts) {
-            expect(collapseWhitespace(text, 'mssql')).toBe(text);
+        for (const [text, type] of texts) {
+            expect(collapseWhitespace(text, type)).toBe(text);
         }
     });
 
@@ -40,8 +41,25 @@ describe('database/schema/snapshot/normalize', () => {
         expect(splitElements('  ', 'postgres')).toEqual([]);
     });
 
+    it('collapses whitespace outside comments and keeps a line comment ended', () => {
+        expect(collapseWhitespace('a  /* x   y */  b -- c   d\n   e', 'mssql')).toBe('a /* x   y */ b -- c   d\ne');
+        expect(collapseWhitespace('a  # c   d\n  b', 'mysql')).toBe('a # c   d\nb');
+    });
+
+    it('splits a commented body at top-level commas only', () => {
+        expect(splitElements('a int -- x, y\n, b int /* p, q */, c int', 'better-sqlite3')).toEqual([
+            'a int -- x, y',
+            'b int /* p, q */',
+            'c int',
+        ]);
+        expect(splitElements('a int /* x /* (, */ y, */, b int', 'postgres')).toEqual([
+            'a int /* x /* (, */ y, */',
+            'b int',
+        ]);
+    });
+
     it('refuses elements it cannot split for sure', () => {
-        expect(() => splitElements('a int -- x, y\n, b int', 'better-sqlite3')).toThrow('can not be read');
+        expect(() => splitElements('a int /* x, y', 'better-sqlite3')).toThrow('can not be read');
     });
 
     it('escapes backticks', () => {

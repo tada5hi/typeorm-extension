@@ -73,11 +73,12 @@ describe('database/schema/snapshot', () => {
         await expect(getSchemaSnapshot({ type: 'mongodb' } as DataSourceOptions))
             .rejects.toThrow('The driver mongodb is not supported yet.');
 
-        // refused before connecting: the file is never created
-        const database = databaseFile();
+        // refused before connecting: sql.js would open its in-memory database
+        const initialize = vi.spyOn(DataSource.prototype, 'initialize');
 
-        await expect(getSchemaSnapshot(optionsOf(database))).rejects.toThrow(DriverError);
-        expect(fs.existsSync(database)).toBe(false);
+        await expect(getSchemaSnapshot({ type: 'sqljs' } as DataSourceOptions)).rejects.toThrow('The driver sqljs is not supported yet.');
+        await expect(getSchemaSnapshot({ type: 'sap' } as DataSourceOptions)).rejects.toThrow(DriverError);
+        expect(initialize).not.toHaveBeenCalled();
     });
 
     it('hands the reader the schema and the excluded tables', async () => {
@@ -268,6 +269,37 @@ describe('database/schema/snapshot', () => {
 
         await expect(getSchemaSnapshot(optionsOf(databaseFile()))).rejects.toThrow('release failed');
         expect(destroy).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the read error when the cleanup fails too', async () => {
+        register('better-sqlite3', async () => {
+            throw SchemaSnapshotError.notReadable('view', 'the read failed');
+        });
+
+        const create = DataSource.prototype.createQueryRunner;
+        const { destroy } = DataSource.prototype;
+
+        vi.spyOn(DataSource.prototype, 'createQueryRunner').mockImplementation(function createQueryRunner(this: DataSource, ...args) {
+            const runner = create.apply(this, args);
+            const release = runner.release.bind(runner);
+
+            runner.release = async () => {
+                await release();
+
+                throw new Error('release failed');
+            };
+
+            return runner;
+        });
+
+        const destroyed = vi.spyOn(DataSource.prototype, 'destroy').mockImplementation(async function failingDestroy(this: DataSource) {
+            await destroy.call(this);
+
+            throw new Error('destroy failed');
+        });
+
+        await expect(getSchemaSnapshot(optionsOf(databaseFile()))).rejects.toThrow('the read failed');
+        expect(destroyed).toHaveBeenCalledTimes(1);
     });
 
     it('is read-only', async () => {

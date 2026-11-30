@@ -97,10 +97,11 @@ export type SnapshotReader = (context: SnapshotReadContext) => Promise<SchemaSna
 
 /**
  * One token of a definition: a string literal (postgres and cockroachdb: also a dollar-quoted
- * body), a quoted identifier (`"a"`, mssql and better-sqlite3 `[a]`, mysql and better-sqlite3
- * `` `a` ``), a word, or any other single character.
+ * body; mysql and mariadb: also `"..."`), a quoted identifier (`"a"`, mssql and better-sqlite3
+ * `[a]`, mysql, mariadb and better-sqlite3 `` `a` ``), a comment, a word, or any other single
+ * character.
  */
 export type SnapshotToken = {
-    kind: 'literal' | 'identifier' | 'word' | 'other',
+    kind: 'literal' | 'identifier' | 'comment' | 'word' | 'other',
     text: string,
 };

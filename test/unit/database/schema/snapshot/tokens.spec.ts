@@ -46,7 +46,17 @@ describe('database/schema/snapshot/tokens', () => {
 
     it('lets a backslash escape a mysql literal', () => {
         expect(texts('\'a\\\'  b\'', 'mysql')).toEqual(['literal:\'a\\\'  b\'']);
-        expect(texts('"a\\"  b"', 'mariadb')).toEqual(['identifier:"a\\"  b"']);
+        expect(texts('"a\\"  b"', 'mariadb')).toEqual(['literal:"a\\"  b"']);
+    });
+
+    it('reads a mysql double quote as a string literal', () => {
+        expect(texts('"it\'s" = `a b`', 'mysql')).toEqual([
+            'literal:"it\'s"',
+            'other: ',
+            'other:=',
+            'other: ',
+            'identifier:`a b`',
+        ]);
     });
 
     it('reads the identifier quotes of better-sqlite3', () => {
@@ -57,6 +67,33 @@ describe('database/schema/snapshot/tokens', () => {
             'other: ',
             'identifier:"e f"',
         ]);
+    });
+
+    it('reads comments as opaque tokens', () => {
+        expect(texts('a -- b, \'c\n d', 'postgres')).toEqual(['word:a', 'other: ', 'comment:-- b, \'c\n', 'other: ', 'word:d']);
+        expect(texts('a /* it\'s */ b', 'oracle')).toEqual(['word:a', 'other: ', 'comment:/* it\'s */', 'other: ', 'word:b']);
+        expect(texts('a # it\'s\nb', 'mariadb')).toEqual(['word:a', 'other: ', 'comment:# it\'s\n', 'word:b']);
+        // a line comment may end the text
+        expect(texts('a -- b', 'mssql')).toEqual(['word:a', 'other: ', 'comment:-- b']);
+    });
+
+    it('nests block comments on postgres, cockroachdb and mssql only', () => {
+        expect(texts('/* a /* b */ c */x', 'postgres')).toEqual(['comment:/* a /* b */ c */', 'word:x']);
+        expect(texts('/* a /* b */ c */x', 'cockroachdb')).toEqual(['comment:/* a /* b */ c */', 'word:x']);
+        expect(texts('/* a /* b */ c */x', 'mssql')).toEqual(['comment:/* a /* b */ c */', 'word:x']);
+        expect(texts('/* a /* b */x', 'better-sqlite3')).toEqual(['comment:/* a /* b */', 'word:x']);
+        expect(tokenizeSnapshotExpression('/* a /* b */ c', 'postgres')).toBeUndefined();
+    });
+
+    it('needs whitespace after a mysql double dash', () => {
+        expect(texts('a--1', 'mysql')).toEqual(['word:a', 'other:-', 'other:-', 'word:1']);
+        expect(texts('a--\tb', 'mysql')).toEqual(['word:a', 'comment:--\tb']);
+        expect(texts('a--1', 'postgres')).toEqual(['word:a', 'comment:--1']);
+    });
+
+    it('refuses an executable mysql comment and an unterminated comment', () => {
+        expect(tokenizeSnapshotExpression('a /*!50100 b */', 'mysql')).toBeUndefined();
+        expect(tokenizeSnapshotExpression('a /* b', 'oracle')).toBeUndefined();
     });
 
     it('decodes a quoted name', () => {

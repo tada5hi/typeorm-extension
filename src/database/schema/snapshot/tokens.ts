@@ -17,7 +17,8 @@ function quotesOf(type: DataSourceOptions['type']): Record<string, string> {
             };
         case 'mysql':
         case 'mariadb':
-            return { '"': '"', '`': '`' };
+            // a double quote opens a string literal in the default sql mode
+            return { '`': '`' };
         default:
             return { '"': '"' };
     }
@@ -61,12 +62,57 @@ function scanDollar(text: string, start: number): number | undefined {
 }
 
 /**
+ * The index after a comment starting at `start`, -1 for one which can not be read for sure (an
+ * unterminated block, a mysql `/*!` executable comment), or undefined when none starts there.
+ * A line comment (`--`; mysql and mariadb: `--` and a space or control character, or `#`) runs to the end of the
+ * line, its line break included. A block comment nests on postgres, cockroachdb and mssql.
+ */
+function scanComment(text: string, start: number, type: DataSourceOptions['type']): number | undefined {
+    const mysql = type === 'mysql' || type === 'mariadb';
+    const line = text.startsWith('--', start) && (!mysql || start + 2 >= text.length || text.charCodeAt(start + 2) <= 32);
+
+    if (line || (mysql && text[start] === '#')) {
+        const end = text.indexOf('\n', start);
+
+        return end === -1 ? text.length : end + 1;
+    }
+
+    if (!text.startsWith('/*', start)) {
+        return undefined;
+    }
+
+    if (mysql && text[start + 2] === '!') {
+        return -1;
+    }
+
+    const nested = type === 'postgres' || type === 'cockroachdb' || type === 'mssql';
+    let depth = 1;
+
+    for (let i = start + 2; i < text.length; i++) {
+        if (nested && text.startsWith('/*', i)) {
+            depth++;
+            i++;
+        } else if (text.startsWith('*/', i)) {
+            depth--;
+            i++;
+
+            if (depth === 0) {
+                return i + 1;
+            }
+        }
+    }
+
+    return -1;
+}
+
+/**
  * Split a catalogue expression of the dialect into tokens, or undefined when its quoting can not
- * be told apart for sure: a comment (`--`, `/*`, mysql and mariadb `#`), an oracle q-quote (`q'[...]'`), a national
- * literal (`N'...'`), a quote character inside a quoted identifier, an unterminated quote, or a
- * backtick outside mysql, mariadb and better-sqlite3. A backslash escapes the next character of a
- * mysql or mariadb literal (their default sql mode). A caller then leaves the text untouched:
- * misreading a literal could change what it compares.
+ * be told apart for sure: an oracle q-quote (`q'[...]'`), a national literal (`N'...'`), a quote
+ * character inside a quoted identifier, an unterminated quote or comment, a mysql `/*!`
+ * executable comment, or a backtick outside mysql, mariadb and better-sqlite3. A comment is a
+ * token of its own, kept as written. On mysql and mariadb (their default sql mode) a double
+ * quote opens a string literal and a backslash escapes the next character of one. A caller then
+ * leaves the text untouched: misreading a literal could change what it compares.
  */
 export function tokenizeSnapshotExpression(text: string, type: DataSourceOptions['type']): SnapshotToken[] | undefined {
     const quotes = quotesOf(type);
@@ -81,17 +127,21 @@ export function tokenizeSnapshotExpression(text: string, type: DataSourceOptions
         // a one letter prefix right before a quote: e'...', N'...', q'...'
         const prefixed = previous?.kind === 'word' && previous.text.length === 1 && text[i - 1] === previous.text;
         const dollarEnd = dollar && char === '$' ? scanDollar(text, i) : undefined;
+        const commentEnd = scanComment(text, i, type);
 
-        if (text.startsWith('--', i) || text.startsWith('/*', i) || (backslash && char === '#')) {
-            return undefined;
-        }
-
-        if (char === '\'') {
-            if (prefixed && /^[qn]$/i.test(previous.text)) {
+        if (commentEnd !== undefined) {
+            if (commentEnd === -1) {
                 return undefined;
             }
 
-            const end = scan(text, i, '\'', backslash || (prefixed && /^e$/i.test(previous.text)));
+            tokens.push({ kind: 'comment', text: text.slice(i, commentEnd) });
+            i = commentEnd;
+        } else if (char === '\'' || (backslash && char === '"')) {
+            if (char === '\'' && prefixed && /^[qn]$/i.test(previous.text)) {
+                return undefined;
+            }
+
+            const end = scan(text, i, char, backslash || (prefixed && /^e$/i.test(previous.text)));
 
             if (end === -1) {
                 return undefined;
@@ -109,7 +159,7 @@ export function tokenizeSnapshotExpression(text: string, type: DataSourceOptions
             tokens.push({ kind: 'literal', text: text.slice(i, dollarEnd) });
             i = dollarEnd;
         } else if (quotes[char]) {
-            const end = scan(text, i, quotes[char], backslash && char === '"');
+            const end = scan(text, i, quotes[char], false);
 
             if (end === -1 || text.slice(i + 1, end - 1).includes('\'')) {
                 return undefined;

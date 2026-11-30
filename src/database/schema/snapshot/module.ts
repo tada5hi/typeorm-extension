@@ -44,6 +44,19 @@ async function readSnapshot(
 }
 
 /**
+ * Run a clean-up step; its error is swallowed after a failed read, which then surfaces instead.
+ */
+async function cleanUp(step: () => Promise<void>, failed: boolean): Promise<void> {
+    try {
+        await step();
+    } catch (error) {
+        if (!failed) {
+            throw error;
+        }
+    }
+}
+
+/**
  * Read a normalized description of the database schema: every table, column, index,
  * constraint, comment, view, trigger, routine, sequence, user-defined type and extension, as
  * the database's own catalogue defines it. Nothing is written: a data source built from options
@@ -76,6 +89,7 @@ export async function getSchemaSnapshot(
     });
 
     let queryRunner: QueryRunner | undefined;
+    let failed = false;
 
     try {
         queryRunner = options.queryRunner ?? dataSource.createQueryRunner();
@@ -84,14 +98,18 @@ export async function getSchemaSnapshot(
 
         // postgres prints objects outside the search path qualified: pin it to the target schema
         return await withSnapshotSearchPath(runner, () => readSnapshot(dataSource, runner, reader, options.ignoreTables ?? []));
+    } catch (error) {
+        failed = true;
+
+        throw error;
     } finally {
         try {
             if (!options.queryRunner && queryRunner) {
-                await queryRunner.release();
+                await cleanUp(queryRunner.release.bind(queryRunner), failed);
             }
         } finally {
             if (owned) {
-                await dataSource.destroy();
+                await cleanUp(dataSource.destroy.bind(dataSource), failed);
             }
         }
     }

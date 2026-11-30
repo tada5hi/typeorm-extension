@@ -29,10 +29,10 @@ describe('database/schema/snapshot/qualifier', () => {
         // each would shift a naive literal split, and the own prefix inside the later literal would go
         const unreadable: [string, 'mssql' | 'oracle' | 'mysql'][] = [
             ['([it\'s]<>\'dbo.x\')', 'mssql'],
-            ['"A"<>\'x\' /* it\'s */ OR "A"=\'TEX.Y\'', 'oracle'],
+            ['"A"<>\'x\' /* it\'s OR "A"=\'TEX.Y\'', 'oracle'],
             ['"A"<>q\'[it\'s TEX.Y]\'', 'oracle'],
             ['"A"<>N\'dbo.x\'', 'mssql'],
-            ['a -- it\'s\n= \'dbo.x\'', 'mssql'],
+            ['a /*!50100 it\'s */ = \'dbo.x\'', 'mysql'],
             ['"it\'s"<>\'dbo.x\'', 'mssql'],
             ['"it\'s"<>\'TEX.x\'', 'oracle'],
             ['`it\'s`<>\'dbo.x\'', 'mysql'],
@@ -55,6 +55,12 @@ describe('database/schema/snapshot/qualifier', () => {
 
     it('keeps a mssql bracket and an array bracket apart', () => {
         expect(stripSnapshotOwnQualifier('ARRAY[\'app.x\':::app.t]', 'app', 'cockroachdb')).toBe('ARRAY[\'app.x\':::t]');
+    });
+
+    it('leaves a qualifier inside a comment alone', () => {
+        expect(stripSnapshotOwnQualifier('app.f(a) -- app.g\n/* app.h */ + app.i', 'app', 'postgres'))
+            .toBe('f(a) -- app.g\n/* app.h */ + i');
+        expect(stripSnapshotOwnQualifier('[dbo].[f]() /* [dbo].[g] */', 'dbo', 'mssql')).toBe('[f]() /* [dbo].[g] */');
     });
 
     it('leaves a dollar-quoted body alone', () => {
