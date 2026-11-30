@@ -6,6 +6,7 @@ import {
     normalizeConstraintRows,
     readNativeConstraints,
     readsConstraintParts,
+    withFullConditions,
 } from '../../../../../../src/database/schema/snapshot/native/constraints';
 import { createDataSource } from '../../../../../data/typeorm/factory';
 
@@ -211,5 +212,105 @@ describe('database/schema/snapshot/native/constraints', () => {
                 },
             ],
         });
+    });
+});
+
+describe('database/schema/snapshot/native/constraints (foreign key targets and oracle conditions)', () => {
+    const foreignKey = (referencedSchema: string | null) => normalizeConstraintRows([{
+        table: 'child',
+        name: 'FK_child',
+        kind: 'f',
+        system: 0,
+        column: 'p',
+        referencedTable: 'parent',
+        referencedSchema,
+        referencedColumn: 'id',
+        onDelete: 'NO_ACTION',
+        onUpdate: 'NO_ACTION',
+    }]).get('child')?.foreignKeys[0];
+
+    it('names the schema of a referenced table outside the own one, and keeps the table unqualified', () => {
+        expect(foreignKey(null)?.definition).toBe('FOREIGN KEY (p) REFERENCES parent (id) ON DELETE NO ACTION ON UPDATE NO ACTION');
+        expect(foreignKey('ext')).toMatchObject({
+            referencedTable: 'parent',
+            definition: 'FOREIGN KEY (p) REFERENCES "ext".parent (id) ON DELETE NO ACTION ON UPDATE NO ACTION',
+        });
+        expect(foreignKey('a"b')?.definition).toContain('REFERENCES "a""b".parent');
+        expect(foreignKey('ext')?.definition).not.toBe(foreignKey(null)?.definition);
+    });
+
+    it('reads the referenced schema only where it differs from the own one', () => {
+        expect(buildConstraintStatement('mssql')?.sql).toContain('CASE WHEN rt.schema_id <> t.schema_id THEN SCHEMA_NAME(rt.schema_id) END');
+        expect(buildConstraintStatement('oracle')?.sql).toContain('CASE WHEN c.r_owner <> c.owner THEN c.r_owner END');
+    });
+
+    it('takes the full oracle check condition and refuses a check without one', () => {
+        const long = `${'a <> 1 AND '.repeat(400)}a <> 2`;
+        const rows = [
+            {
+                table: 'T',
+                name: 'CK_LONG',
+                kind: 'c',
+                expression: long.slice(0, 4000),
+            },
+            {
+                table: 'T',
+                name: 'PK_T',
+                kind: 'p',
+                column: 'A',
+            },
+        ];
+
+        expect(withFullConditions(rows, [{
+            table: 'T',
+            name: 'CK_LONG',
+            condition: long,
+        }])[0].expression).toBe(long);
+        expect(withFullConditions(rows, [{
+            table: 'T',
+            name: 'CK_LONG',
+            condition: long,
+        }])[1]).toBe(rows[1]);
+        expect(() => withFullConditions(rows, [])).toThrow(SchemaSnapshotError);
+        expect(() => withFullConditions(rows, [{
+            table: 'T',
+            name: 'CK_LONG',
+            condition: null,
+        }])).toThrow(SchemaSnapshotError);
+    });
+
+    it('reads the oracle conditions on their own and compares a short check as before', async () => {
+        const statements: string[] = [];
+        const runner = {
+            connection: { options: { type: 'oracle' } },
+            async query(sql: string) {
+                statements.push(sql);
+
+                if (sql.includes('search_condition AS "condition"')) {
+                    return [{
+                        table: 'T',
+                        name: 'CK_T',
+                        condition: 'a > 0',
+                    }];
+                }
+
+                return [{
+                    table: 'T',
+                    name: 'CK_T',
+                    kind: 'c',
+                    system: 0,
+                    expression: 'a > 0',
+                }];
+            },
+        } as unknown as QueryRunner;
+
+        const result = await readNativeConstraints(runner, ['T']);
+
+        expect(result?.get('T')?.checks).toEqual([{
+            name: 'CK_T',
+            expression: 'a > 0',
+            definition: 'CHECK (a > 0)',
+        }]);
+        expect(statements[0]).not.toContain('UNION');
     });
 });

@@ -112,6 +112,19 @@ function keyColumns(columns: string[], native?: { columns: string[] }): string[]
     return native ? [...native.columns] : [...columns].sort();
 }
 
+/**
+ * The reference of a foreign key to a table of another database (mysql, mariadb), whose
+ * name typeorm qualifies and the snapshot does not: `REFERENCES "other".parent`. Null for
+ * a table of the own database.
+ */
+function externalReference(table: Table, database: string | undefined, referencedTable: string): string | null {
+    if (!database || !table.database || database === table.database) {
+        return null;
+    }
+
+    return `REFERENCES "${database.replaceAll('"', '""')}".${referencedTable}`;
+}
+
 type NativeTable = {
     indices?: SchemaSnapshotIndex[],
     keys?: NativeKeys,
@@ -208,15 +221,19 @@ function toTable(
         exclusions: (table.exclusions ?? [])
             .map((exclusion) => named(exclusion.name, { expression: exclusion.expression ?? '', definition: definition(exclusion.name) }))
             .sort((a, b) => compare(a.name, b.name) || compare(a.expression, b.expression)),
-        foreignKeys: table.foreignKeys.map((foreignKey) => named(foreignKey.name, {
-            columns: [...foreignKey.columnNames],
-            referencedTable: resolveName(foreignKey.referencedTableName, listed),
-            referencedColumns: [...foreignKey.referencedColumnNames],
-            onDelete: foreignKey.onDelete ?? null,
-            onUpdate: foreignKey.onUpdate ?? null,
-            deferrable: foreignKey.deferrable || null,
-            definition: definition(foreignKey.name),
-        })).sort(byNameThenColumns),
+        foreignKeys: table.foreignKeys.map((foreignKey) => {
+            const referencedTable = resolveName(foreignKey.referencedTableName, listed);
+
+            return named(foreignKey.name, {
+                columns: [...foreignKey.columnNames],
+                referencedTable,
+                referencedColumns: [...foreignKey.referencedColumnNames],
+                onDelete: foreignKey.onDelete ?? null,
+                onUpdate: foreignKey.onUpdate ?? null,
+                deferrable: foreignKey.deferrable || null,
+                definition: definition(foreignKey.name) ?? externalReference(table, foreignKey.referencedDatabase, referencedTable),
+            });
+        }).sort(byNameThenColumns),
     };
 
     if (native.columns) {

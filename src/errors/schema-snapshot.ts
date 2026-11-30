@@ -74,6 +74,14 @@ export class SchemaSnapshotError extends TypeormExtensionError {
         );
     }
 
+    static checkNotReadable(table: string, name: string) {
+        return new SchemaSnapshotError(
+            [],
+            `The full condition of the check ${name} of the table ${table} can not be read, and the short form ` +
+            'may be cut: the snapshot could not compare it. List the table in ignoreTables to snapshot the other tables.',
+        );
+    }
+
     static queryRunnerInUse() {
         return new SchemaSnapshotError(
             [],
