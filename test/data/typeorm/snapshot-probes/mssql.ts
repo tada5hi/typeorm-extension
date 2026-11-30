@@ -247,6 +247,16 @@ export const MSSQL_PROBES: SnapshotProbe[] = [
         T,
         'CREATE TRIGGER g ON t AFTER INSERT AS SET NOCOUNT ON',
     ]),
+    // an alias named like the schema: dbo.x reads t.x in one view and u.x in the other
+    differ('view alias named like the schema', 'view', [
+        'CREATE TABLE t (id int, x int)',
+        'CREATE TABLE u (x int)',
+        'CREATE VIEW v AS SELECT dbo.id FROM dbo.t AS dbo WHERE EXISTS (SELECT 1 FROM dbo.u AS u WHERE dbo.x = 1)',
+    ], [
+        'CREATE TABLE t (id int, x int)',
+        'CREATE TABLE u (x int)',
+        'CREATE VIEW v AS SELECT dbo.id FROM dbo.t AS dbo WHERE EXISTS (SELECT 1 FROM dbo.u AS u WHERE x = 1)',
+    ]),
     differ('view whitespace inside a literal', 'view', [T, 'CREATE VIEW v AS SELECT N\'a  b\' AS x FROM t'], [T, 'CREATE VIEW v AS SELECT N\'a b\' AS x FROM t']),
     {
         name: 'view whitespace outside literals does not count',

@@ -71,6 +71,26 @@ describe('database/schema/snapshot/qualifier', () => {
         expect(stripSnapshotOwnQualifier('[dbo].[f]() /* [dbo].[g] */', 'dbo', 'mssql')).toBe('[f]() /* [dbo].[g] */');
     });
 
+    it('keeps the text whole where the schema name is no qualifier', () => {
+        // an alias named like the schema: app.x is t.x in the first, u.x is read in the second
+        const outer = 'SELECT app.id FROM app.t AS app WHERE EXISTS (SELECT 1 FROM app.u AS u WHERE app.x = 1)';
+        const inner = 'SELECT app.id FROM app.t AS app WHERE EXISTS (SELECT 1 FROM app.u AS u WHERE x = 1)';
+
+        expect(stripSnapshotOwnQualifier(outer, 'app', 'mssql')).toBe(outer);
+        expect(stripSnapshotOwnQualifier(inner, 'app', 'mssql')).toBe(inner);
+        expect(stripSnapshotOwnQualifier(outer, 'app', 'mssql')).not.toBe(stripSnapshotOwnQualifier(inner, 'app', 'mssql'));
+        expect(stripSnapshotOwnQualifier('SELECT [app].[x] FROM [t] [app]', 'app', 'mssql')).toBe('SELECT [app].[x] FROM [t] [app]');
+        expect(stripSnapshotOwnQualifier('SELECT t.app FROM app.t', 'app', 'postgres')).toBe('SELECT t.app FROM app.t');
+        // the genuine qualifiers of a body naming no alias so are still removed
+        expect(stripSnapshotOwnQualifier('SELECT a.id FROM app.t AS a JOIN app.u ON app.f(a.id) = 1', 'app', 'mssql'))
+            .toBe('SELECT a.id FROM t AS a JOIN u ON f(a.id) = 1');
+    });
+
+    it('keeps a qualifier which only ends in the schema name', () => {
+        // the tokenizer reads éapp as one word, so its app. is no qualifier of the schema app
+        expect(stripSnapshotOwnQualifier('SELECT a FROM éapp.t, app.u', 'app', 'mysql')).toBe('SELECT a FROM éapp.t, u');
+    });
+
     it('leaves a dollar-quoted body alone', () => {
         expect(stripSnapshotOwnQualifier('$f$ SELECT app.x $f$ app.y', 'app', 'postgres')).toBe('$f$ SELECT app.x $f$ y');
     });

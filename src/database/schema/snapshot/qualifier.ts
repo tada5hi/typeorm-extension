@@ -55,7 +55,9 @@ export async function readSnapshotOwnSchema(queryRunner: QueryRunner): Promise<s
  * schema `[app]`, `[app]` the schema `app`), a word as written (oracle: in upper case).
  * Literals and identifiers are tokens, so their content is never touched. Text whose quoting
  * `tokenizeSnapshotExpression` can not read for sure is returned unchanged (fail closed: a
- * spurious difference across schemas, never a literal changed).
+ * spurious difference across schemas, never a literal changed), as is text naming the schema
+ * anywhere but right before a dot (an alias `FROM app.t AS app`, a column `app`): a token scan
+ * can not tell a qualifier `app.x` of that alias from one of the schema.
  */
 export function stripSnapshotOwnQualifier(text: string, schema: string, type: DataSourceOptions['type']): string {
     const tokens = tokenizeSnapshotExpression(text, type);
@@ -68,6 +70,12 @@ export function stripSnapshotOwnQualifier(text: string, schema: string, type: Da
     // oracle folds an unquoted name to upper case
     const nameOf = (token: SnapshotToken) => (type === 'oracle' && token.kind === 'word' ? token.text.toUpperCase() : decodeSnapshotName(token));
     const isOwn = (index: number) => isName(index) && nameOf(tokens[index]) === schema;
+
+    const ambiguous = tokens.some((token, i) => isOwn(i) && tokens[i + 1]?.text !== '.');
+
+    if (ambiguous) {
+        return text;
+    }
 
     return tokens.filter((token, i) => {
         const qualifier = isOwn(i) && tokens[i + 1]?.text === '.' && isName(i + 2) && tokens[i - 1]?.text !== '.';
