@@ -6,7 +6,10 @@ const texts = (text: string, type: Parameters<typeof tokenizeSnapshotExpression>
 
 describe('database/schema/snapshot/tokens', () => {
     it('reads a bracket as a quote on mssql only', () => {
-        expect(tokenizeSnapshotExpression('[a\'b]', 'mssql')).toBeUndefined();
+        // a quote inside a quoted identifier moves no boundary: the scan runs to the closing quote
+        expect(texts('[a\'b]', 'mssql')).toEqual(['identifier:[a\'b]']);
+        expect(texts('"it\'s" \'x\'', 'postgres')).toEqual(['identifier:"it\'s"', 'other: ', 'literal:\'x\'']);
+        expect(texts('`it\'s`', 'mysql')).toEqual(['identifier:`it\'s`']);
         expect(tokenizeSnapshotExpression('ARRAY[\'x\':::STRING]:::STRING[]', 'cockroachdb')?.map((token) => token.text)).toEqual([
             'ARRAY',
             '[',

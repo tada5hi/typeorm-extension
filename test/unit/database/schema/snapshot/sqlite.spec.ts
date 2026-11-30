@@ -379,8 +379,24 @@ describe('database/schema/snapshot/sqlite', () => {
         expect(keys(value)).toEqual(['column:t.a\'b', 'table:t']);
     });
 
+    it('odd names with an apostrophe', async () => {
+        const value = await snapshot([
+            'CREATE TABLE "it\'s" ("it\'s" integer, [a\'b] text, `c\'d` text)',
+            'CREATE INDEX "idx\'s" ON "it\'s" ("it\'s")',
+        ]);
+
+        expect(keys(value)).toEqual([
+            'column:it\'s.a\'b',
+            'column:it\'s.c\'d',
+            'column:it\'s.it\'s',
+            'index:it\'s.idx\'s',
+            'table:it\'s',
+        ]);
+    });
+
     it('refuses a definition whose quoting it can not read', async () => {
-        await expect(snapshot(['CREATE TABLE t ("a\'b" integer)'])).rejects.toThrow(SchemaSnapshotError);
+        // sqlite stores the text as written, an unterminated comment included
+        await expect(snapshot(['CREATE VIEW v AS SELECT 1 /* open'])).rejects.toThrow(SchemaSnapshotError);
     });
 
     it('refuses a table whose elements do not match its columns', async () => {

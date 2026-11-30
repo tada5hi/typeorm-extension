@@ -107,8 +107,8 @@ function scanComment(text: string, start: number, type: DataSourceOptions['type'
 
 /**
  * Split a catalogue expression of the dialect into tokens, or undefined when its quoting can not
- * be told apart for sure: an oracle q-quote (`q'[...]'`), a national literal (`N'...'`), a quote
- * character inside a quoted identifier, an unterminated quote or comment, a mysql `/*!`
+ * be told apart for sure: an oracle q-quote (`q'[...]'`), a national literal (`N'...'`), an
+ * unterminated quote or comment, a mysql `/*!`
  * executable comment, or a backtick outside mysql, mariadb and better-sqlite3. A comment is a
  * token of its own, kept as written. On mysql and mariadb (their default sql mode) a double
  * quote opens a string literal and a backslash escapes the next character of one. A caller then
@@ -161,7 +161,7 @@ export function tokenizeSnapshotExpression(text: string, type: DataSourceOptions
         } else if (quotes[char]) {
             const end = scan(text, i, quotes[char], false);
 
-            if (end === -1 || text.slice(i + 1, end - 1).includes('\'')) {
+            if (end === -1) {
                 return undefined;
             }
 
