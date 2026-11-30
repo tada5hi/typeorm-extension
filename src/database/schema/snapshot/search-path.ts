@@ -1,4 +1,10 @@
 import type { QueryRunner } from 'typeorm';
+import { SchemaSnapshotError } from '../../../errors/schema-snapshot';
+
+/**
+ * The query runners a snapshot reads through right now: a runner is one session.
+ */
+const busy = new WeakSet<QueryRunner>();
 
 /**
  * Run `fn` with the postgres / cockroachdb `search_path` set to the target schema alone
@@ -8,11 +14,32 @@ import type { QueryRunner } from 'typeorm';
  * it prints (`'b'::app.status`, `app.norm(...)`), so the same DDL in two schemas would read
  * differently. Other drivers run `fn` as is.
  *
+ * A query runner is one session: a call while another one runs on the same runner throws a
+ * SchemaSnapshotError instead of interleaving with it (on every driver).
+ *
  * When `fn` fails, a failing restore is swallowed so the read error surfaces (a transaction
  * of the caller may be aborted by then, and its rollback reverts the setting anyway).
  * Otherwise a restore failure propagates.
  */
 export async function withSchemaSearchPath<T>(
+    queryRunner: QueryRunner,
+    fn: () => Promise<T>,
+): Promise<T> {
+    // a second call would save the pinned path as the one to restore
+    if (busy.has(queryRunner)) {
+        throw SchemaSnapshotError.queryRunnerInUse();
+    }
+
+    busy.add(queryRunner);
+
+    try {
+        return await pin(queryRunner, fn);
+    } finally {
+        busy.delete(queryRunner);
+    }
+}
+
+async function pin<T>(
     queryRunner: QueryRunner,
     fn: () => Promise<T>,
 ): Promise<T> {

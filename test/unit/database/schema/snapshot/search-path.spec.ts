@@ -1,5 +1,6 @@
 import type { QueryRunner } from 'typeorm';
 import { describe, expect, it } from 'vitest';
+import { SchemaSnapshotError } from '../../../../../src';
 import { withSchemaSearchPath } from '../../../../../src/database/schema/snapshot/search-path';
 
 /**
@@ -90,6 +91,44 @@ describe('database/schema/snapshot/search-path', () => {
         await expect(withSchemaSearchPath(runner.asRunner(), async () => {
             throw new Error('read failed');
         })).rejects.toThrow('read failed');
+    });
+
+    it('refuses an overlapping call on the same runner and frees it afterwards', async () => {
+        for (const type of ['postgres', 'mysql']) {
+            const runner = new SearchPathRunner({ type, schema: 'app' });
+            let release = () => {};
+            const first = withSchemaSearchPath(runner.asRunner(), () => new Promise<string>((resolve) => {
+                release = () => resolve('first');
+            }));
+
+            await expect(withSchemaSearchPath(runner.asRunner(), async () => 'second')).rejects.toThrow(SchemaSnapshotError);
+
+            // another runner is not blocked
+            const other = new SearchPathRunner({ type, schema: 'app' });
+
+            expect(await withSchemaSearchPath(other.asRunner(), async () => 'other')).toBe('other');
+
+            release();
+
+            expect(await first).toBe('first');
+
+            if (type === 'postgres') {
+                // the path is restored once, to the value before the pin
+                expect(runner.statements.filter(([sql]) => sql === RESTORE)).toEqual([[RESTORE, ['"$user", public']]]);
+            }
+
+            expect(await withSchemaSearchPath(runner.asRunner(), async () => 'again')).toBe('again');
+        }
+    });
+
+    it('frees the runner after a failing read', async () => {
+        const runner = new SearchPathRunner({ type: 'postgres', schema: 'app' });
+
+        await expect(withSchemaSearchPath(runner.asRunner(), async () => {
+            throw new Error('read failed');
+        })).rejects.toThrow('read failed');
+
+        expect(await withSchemaSearchPath(runner.asRunner(), async () => 'x')).toBe('x');
     });
 
     it('propagates a failing restore after a successful read', async () => {

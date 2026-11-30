@@ -74,6 +74,14 @@ export class SchemaSnapshotError extends TypeormExtensionError {
         );
     }
 
+    static queryRunnerInUse() {
+        return new SchemaSnapshotError(
+            [],
+            'The query runner is already reading a schema snapshot: a query runner is one session and ' +
+            'can not run two snapshots at once. Await the first one or pass another query runner.',
+        );
+    }
+
     static tableNamesNotSupported(names: string[]) {
         return new SchemaSnapshotError(
             [],
