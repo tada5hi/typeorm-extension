@@ -203,7 +203,8 @@ describe.runIf(supportsSchemaSnapshot(driver))(`src/database/schema/snapshot (${
                 } else {
                     expect(differences).not.toEqual([]);
                 }
-            });
+            // oracle's DBMS_METADATA takes seconds for a materialized view and its table
+            }, 180_000);
         }
     });
 
@@ -738,11 +739,22 @@ describe.runIf(supportsSchemaSnapshot(driver))(`src/database/schema/snapshot (${
             expect(snapshot.objects).toContainEqual(expect.objectContaining({ kind: 'routine', name: 'TOUCH' }));
         });
 
-        it('refuses a schema holding a materialized view', async () => {
-            const read = build(ORACLE_SCOPE, ['CREATE TABLE t (id NUMBER PRIMARY KEY)', 'CREATE MATERIALIZED VIEW m AS SELECT id FROM t']);
+        it('refuses a materialized view refreshed on a schedule', async () => {
+            // its refresh job holds the next date, which the snapshot does not read
+            const read = build(ORACLE_SCOPE, [
+                'CREATE TABLE t (id NUMBER PRIMARY KEY)',
+                'CREATE MATERIALIZED VIEW m REFRESH COMPLETE START WITH SYSDATE NEXT SYSDATE + 1 AS SELECT id FROM t',
+            ]);
 
             await expect(read).rejects.toThrow(SchemaSnapshotError);
-            await expect(read).rejects.toThrow('materialized view M');
+            await expect(read).rejects.toThrow('the snapshot does not read: job MV_RF$J_');
+        }, 180_000);
+
+        it('refuses a schema holding a materialized view log', async () => {
+            const read = build(ORACLE_SCOPE, ['CREATE TABLE t (id NUMBER PRIMARY KEY)', 'CREATE MATERIALIZED VIEW LOG ON t']);
+
+            await expect(read).rejects.toThrow(SchemaSnapshotError);
+            await expect(read).rejects.toThrow('materialized view log MLOG$_T');
         });
 
         it('leaves the session as it was', async () => {

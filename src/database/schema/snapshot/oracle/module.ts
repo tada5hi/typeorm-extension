@@ -12,18 +12,6 @@ import { ORACLE_STATEMENTS } from './statements';
 
 type Row = Record<string, string | number | null>;
 
-type ColumnRow = {
-    table: string,
-    name: string,
-    type: string,
-    length: number,
-    charLength: number,
-    charUsed: 'B' | 'C' | null,
-    precision: number | null,
-    scale: number | null,
-    nullable: 'Y' | 'N',
-};
-
 function tokensOf(text: string, kind: string): SnapshotToken[] {
     const tokens = tokenizeSnapshotExpression(text, 'oracle');
 
@@ -60,21 +48,42 @@ function scrub(tokens: SnapshotToken[], generated: Set<string>): SnapshotToken[]
 }
 
 /**
- * Without `START WITH <n>`: the high-water mark of a sequence, and of an identity column after
- * `START WITH LIMIT VALUE`.
+ * The tokens without the first run of words `length` finds (the number of words of the run
+ * starting at word `i`, 0 for none), and without the whitespace inside it.
  */
-function withoutStart(tokens: SnapshotToken[]): SnapshotToken[] {
+function without(tokens: SnapshotToken[], length: (words: SnapshotToken[], i: number) => number): SnapshotToken[] {
     const words = wordsOf(tokens);
-    const start = words.findIndex((token, i) => token.text === 'START' && words[i + 1]?.text === 'WITH' &&
-        /^\d+$/.test(words[i + (words[i + 2]?.text === '-' ? 3 : 2)]?.text ?? ''));
+    const start = words.findIndex((_, i) => length(words, i) > 0);
 
     if (start === -1) {
         return tokens;
     }
 
-    const end = words[start + 2].text === '-' ? start + 3 : start + 2;
+    const run = words.slice(start, start + length(words, start));
 
-    return tokens.filter((token) => !words.slice(start, end + 1).includes(token));
+    return tokens.filter((token) => !run.includes(token));
+}
+
+/**
+ * Without `START WITH <n>`: the high-water mark of a sequence, and of an identity column after
+ * `START WITH LIMIT VALUE`.
+ */
+function withoutStart(tokens: SnapshotToken[]): SnapshotToken[] {
+    return without(tokens, (words, i) => {
+        const sign = Number(words[i + 2]?.text === '-');
+        const start = words[i].text === 'START' && words[i + 1]?.text === 'WITH' && /^\d+$/.test(words[i + 2 + sign]?.text ?? '');
+
+        return start ? 3 + sign : 0;
+    });
+}
+
+/**
+ * Without `SEGMENT CREATION DEFERRED | IMMEDIATE` of a materialized view, which its first rows
+ * turn from deferred to immediate.
+ */
+function withoutSegmentCreation(tokens: SnapshotToken[]): SnapshotToken[] {
+    return without(tokens, (words, i) => (words[i].text === 'SEGMENT' && words[i + 1]?.text === 'CREATION' &&
+        /^(?:DEFERRED|IMMEDIATE)$/.test(words[i + 2]?.text ?? '') ? 3 : 0));
 }
 
 /**
@@ -177,42 +186,25 @@ function tableOf(name: string, text: string, generated: Set<string>): SchemaSnap
 }
 
 /**
- * The column of a view as the catalogue describes it: type with its length in characters or
- * bytes, precision and scale, and nullability.
- */
-function viewColumnOf(row: ColumnRow): SchemaSnapshotObject {
-    let size = '';
-
-    if (row.charUsed) {
-        size = `(${row.charLength} ${row.charUsed === 'C' ? 'CHAR' : 'BYTE'})`;
-    } else if (row.precision !== null) {
-        size = row.scale === null ? `(${row.precision})` : `(${row.precision}, ${row.scale})`;
-    } else if (row.type === 'RAW') {
-        size = `(${row.length})`;
-    }
-
-    return {
-        kind: 'column',
-        table: row.table,
-        name: row.name,
-        definition: `${row.type}${size}${row.nullable === 'N' ? ' NOT NULL' : ''}`,
-    };
-}
-
-/**
  * Read the objects of the session user of Oracle (tested on 23) from `DBMS_METADATA.GET_DDL`,
  * with segment attributes, storage, tablespaces and terminators left out (the session
  * transforms are reset to their defaults afterwards, also after a failure):
  *
- * - tables (see `tableOf`), and the columns of views (see `viewColumnOf`);
- * - indexes, those backing a constraint too (a constraint on an index of its own differs from
- *   one which built its index);
- * - views, triggers (on their table or view), functions, procedures, packages and types with
- *   their bodies, and sequences without `START WITH` (their high-water mark);
- * - comments on tables, views and their columns, named like those of postgres.
+ * - tables (see `tableOf`), the table of a materialized view too;
+ * - indexes with their visibility, those backing a constraint too (a constraint on an index of
+ *   its own differs from one which built its index);
+ * - views (with their frozen column list) and materialized views (without their segment
+ *   creation), triggers (on their table or view), functions, procedures, packages and types
+ *   with their bodies, and sequences without `START WITH` (their high-water mark);
+ * - comments on tables, views, materialized views and their columns, named like those of
+ *   postgres.
  *
- * A name the server generated (`SYS_C...` constraints and their indexes, lob segments) is
- * `#`, in a key and in every table and index definition. Identity sequences, lob indexes and
+ * The columns of a view are not objects of their own: after its table changed they are stale
+ * until the view is used again, and their types follow from the view's text and the objects
+ * it selects from, which are compared.
+ *
+ * A name the server generated (`SYS_C...` constraints and their indexes, lob segments,
+ * `SYS_P...` partitions) is `#`, in a key and in every table and index definition. Identity sequences, lob indexes and
  * the secondary tables of a domain index are part of what they belong to. A schema holding an
  * object of a kind not read (see the unread statement) is refused. The frame strips the own
  * owner from every definition but a comment.
@@ -235,9 +227,10 @@ export const readOracleSnapshot: SnapshotReader = async (context: SnapshotReadCo
 
     let failed = false;
 
-    await query(ORACLE_STATEMENTS.setup);
-
     try {
+        // inside the try: a setup failing half way is reset too
+        await query(ORACLE_STATEMENTS.setup);
+
         const unread = await query(ORACLE_STATEMENTS.unread);
 
         if (unread.length > 0) {
@@ -263,17 +256,15 @@ export const readOracleSnapshot: SnapshotReader = async (context: SnapshotReadCo
                     kind: 'index',
                     table: row.table as string,
                     name: generated.has(row.name as string) ? '#' : row.name as string,
-                    definition: textOf(scrub(tokensOf(row.ddl as string, 'index'), generated)),
+                    definition: textOf(scrub(tokensOf(row.ddl as string, 'index'), generated)) +
+                        (row.visibility === 'INVISIBLE' ? ' INVISIBLE' : ''),
                 });
             }
         }
 
-        objects.push(...(await query<ColumnRow>(ORACLE_STATEMENTS.viewColumns))
-            .filter((row) => !isExcluded(context, row.table))
-            .map(viewColumnOf));
-
         for (const row of await query(ORACLE_STATEMENTS.definitions)) {
-            const kind = row.kind as SchemaSnapshotObjectKind;
+            const materialized = row.kind === 'materialized view';
+            const kind = (materialized ? 'view' : row.kind) as SchemaSnapshotObjectKind;
             // a view goes when it is named, a trigger with its table or view
             const owner = (kind === 'view' ? row.name : row.table) as string | null;
 
@@ -286,12 +277,19 @@ export const readOracleSnapshot: SnapshotReader = async (context: SnapshotReadCo
             }
 
             const tokens = tokensOf(row.ddl as string, kind);
+            let kept = tokens;
+
+            if (kind === 'sequence') {
+                kept = withoutStart(tokens);
+            } else if (materialized) {
+                kept = withoutSegmentCreation(tokens);
+            }
 
             objects.push({
                 kind,
                 table: row.table as string | null,
                 name: row.name as string,
-                definition: textOf(kind === 'sequence' ? withoutStart(tokens) : tokens),
+                definition: textOf(kept),
             });
         }
 

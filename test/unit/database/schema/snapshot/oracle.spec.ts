@@ -93,42 +93,8 @@ describe('database/schema/snapshot/oracle', () => {
                 {
                     table: 'U',
                     name: 'U_I',
+                    visibility: 'INVISIBLE',
                     ddl: '\n  CREATE INDEX "TEX"."U_I" ON "TEX"."U" ("A", "B") \n  ',
-                },
-            ],
-            viewColumns: [
-                {
-                    table: 'V',
-                    name: 'A',
-                    type: 'VARCHAR2',
-                    length: 80,
-                    charLength: 20,
-                    charUsed: 'C',
-                    precision: null,
-                    scale: null,
-                    nullable: 'N',
-                },
-                {
-                    table: 'V',
-                    name: 'B',
-                    type: 'NUMBER',
-                    length: 22,
-                    charLength: 0,
-                    charUsed: null,
-                    precision: 10,
-                    scale: 2,
-                    nullable: 'Y',
-                },
-                {
-                    table: 'V',
-                    name: 'R',
-                    type: 'RAW',
-                    length: 16,
-                    charLength: 0,
-                    charUsed: null,
-                    precision: null,
-                    scale: null,
-                    nullable: 'Y',
                 },
             ],
             definitions: [
@@ -137,6 +103,13 @@ describe('database/schema/snapshot/oracle', () => {
                     table: null,
                     name: 'V',
                     ddl: '\n  CREATE OR REPLACE FORCE EDITIONABLE VIEW "TEX"."V" ("A", "B", "R") AS \n  SELECT "A","B",\n  "R" FROM t',
+                },
+                {
+                    kind: 'materialized view',
+                    table: null,
+                    name: 'M',
+                    ddl: '\n  CREATE MATERIALIZED VIEW "TEX"."M" ("ID")\n  SEGMENT CREATION IMMEDIATE\n  ORGANIZATION HEAP PCTFREE 10\n  BUILD IMMEDIATE\n  ' +
+                        'REFRESH FORCE ON DEMAND\n  AS SELECT id FROM p',
                 },
                 {
                     kind: 'sequence',
@@ -208,11 +181,11 @@ describe('database/schema/snapshot/oracle', () => {
             object('column', 'GT', 'A', 'NUMBER'),
             object('index', 'T', '#', 'CREATE UNIQUE INDEX "TEX"."#" ON "TEX"."T" ("ID")'),
             object('index', 'T', 'T_FN', 'CREATE INDEX "TEX"."T_FN" ON "TEX"."T" (UPPER("A"), "B" DESC)'),
-            object('index', 'U', 'U_I', 'CREATE INDEX "TEX"."U_I" ON "TEX"."U" ("A", "B")'),
-            object('column', 'V', 'A', 'VARCHAR2(20 CHAR) NOT NULL'),
-            object('column', 'V', 'B', 'NUMBER(10, 2)'),
-            object('column', 'V', 'R', 'RAW(16)'),
+            // GET_DDL leaves the visibility out without segment attributes
+            object('index', 'U', 'U_I', 'CREATE INDEX "TEX"."U_I" ON "TEX"."U" ("A", "B") INVISIBLE'),
             object('view', null, 'V', 'CREATE OR REPLACE FORCE EDITIONABLE VIEW "TEX"."V" ("A", "B", "R") AS SELECT "A","B", "R" FROM t'),
+            // the segment is created with the first rows
+            object('view', null, 'M', 'CREATE MATERIALIZED VIEW "TEX"."M" ("ID") ORGANIZATION HEAP PCTFREE 10 BUILD IMMEDIATE REFRESH FORCE ON DEMAND AS SELECT id FROM p'),
             object('sequence', null, 'S', 'CREATE SEQUENCE "TEX"."S" MINVALUE -10 MAXVALUE 9999999999999999999999999999 INCREMENT BY 5 ' +
                 'CACHE 20 NOORDER NOCYCLE NOKEEP NOSCALE GLOBAL'),
             object('trigger', 'T', 'TRG', 'CREATE OR REPLACE EDITIONABLE TRIGGER "TEX"."TRG" BEFORE INSERT ON t FOR EACH ROW BEGIN :NEW.b := 1; END; ' +
@@ -222,6 +195,20 @@ describe('database/schema/snapshot/oracle', () => {
             object('comment', 'T', 'table', 'the t'),
             object('comment', 'V', 'column.A', 'col  a'),
         ]);
+    });
+
+    it('names a partition the server named by #, and keeps the name of its table', async () => {
+        const objects = await read({
+            // a partition row names its table (H) and the partition (SYS_P808)
+            generated: [{ name: 'SYS_P808' }],
+            tables: [{
+                name: 'H',
+                ddl: 'CREATE TABLE "TEX"."H" ("A" NUMBER) PARTITION BY HASH ("A") (PARTITION "SYS_P808" , PARTITION "P2" )',
+            }],
+        });
+
+        expect(objects[0].definition).toBe('CREATE TABLE "TEX"."H" PARTITION BY HASH ("A") (PARTITION "#" , PARTITION "P2" )');
+        expect(ORACLE_STATEMENTS.generated).toContain('NVL(subobject_name, object_name)');
     });
 
     it('removes volatile START WITH', async () => {
@@ -318,6 +305,13 @@ describe('database/schema/snapshot/oracle', () => {
         expect(log.at(-1)).toBe('reset');
         expect(ORACLE_STATEMENTS.setup).toContain('\'DEFAULT\'');
         expect(ORACLE_STATEMENTS.reset).toContain('\'DEFAULT\'');
+    });
+
+    it('resets the session transforms after a setup failing half way', async () => {
+        const log: string[] = [];
+
+        await expect(read({ setup: new Error('ORA-31600: invalid input value') }, log)).rejects.toThrow('ORA-31600');
+        expect(log).toEqual(['setup', 'reset']);
     });
 
     it('reports a catalogue view or column the server lacks as not readable', async () => {

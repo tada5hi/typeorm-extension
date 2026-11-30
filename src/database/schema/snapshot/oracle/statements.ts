@@ -29,6 +29,7 @@ const READ_TYPES = [
     'LOB PARTITION',
     'LOB SUBPARTITION',
     'VIEW',
+    'MATERIALIZED VIEW',
     'SEQUENCE',
     'TRIGGER',
     'FUNCTION',
@@ -42,9 +43,9 @@ const READ_TYPES = [
 
 /**
  * Objects of the kinds the reader does not read (`kind`, `name`): an object of any other type
- * (materialized view, cluster, java, dimension, queue, database link, domain, ...), nested
- * tables, the overflow and mapping tables of an index-organized table, external and object
- * tables, materialized view logs, and objects of an editions-enabled user.
+ * (cluster, java, dimension, queue, database link, domain, the refresh job of a materialized
+ * view, ...), nested tables, the overflow and mapping tables of an index-organized table,
+ * external and object tables, materialized view logs, and objects of an editions-enabled user.
  */
 const UNREAD = [
     `SELECT LOWER(object_type) AS "kind", object_name AS "name" FROM user_objects WHERE object_type NOT IN (${READ_TYPES})`,
@@ -58,11 +59,12 @@ const UNREAD = [
 
 /**
  * The names the server generated, each numbered per database: constraints flagged
- * `GENERATED NAME` (`SYS_C<n>`), and objects flagged `Y` (the index of such a constraint,
- * `SYS_IL...`/`SYS_LOB...` lob segments, `ISEQ$$_<id>` identity sequences, ...).
+ * `GENERATED NAME` (`SYS_C<n>`), objects flagged `Y` (the index of such a constraint,
+ * `SYS_IL...`/`SYS_LOB...` lob segments, `ISEQ$$_<id>` identity sequences, ...), and partitions
+ * flagged `Y` (`SYS_P<n>`; the object name of a partition row is its table's or index's).
  */
 const GENERATED = 'SELECT constraint_name AS "name" FROM user_constraints WHERE generated = \'GENERATED NAME\' ' +
-    'UNION ALL SELECT object_name FROM user_objects WHERE generated = \'Y\'';
+    'UNION ALL SELECT NVL(subobject_name, object_name) FROM user_objects WHERE generated = \'Y\'';
 
 /**
  * Tables with their definition; the secondary tables of a domain index (`DR$...`) are part of
@@ -72,43 +74,41 @@ const TABLES = 'SELECT table_name AS "name", DBMS_METADATA.GET_DDL(\'TABLE\', ta
     'WHERE secondary = \'N\' AND (iot_type IS NULL OR iot_type = \'IOT\')';
 
 /**
- * Indexes with their definition, without the lob indexes and the primary key of an
- * index-organized table (both part of their table) and the indexes of secondary tables.
+ * Indexes with their definition and visibility (which `GET_DDL` leaves out without segment
+ * attributes), without the lob indexes and the primary key of an index-organized table (both
+ * part of their table) and the indexes of secondary tables.
  */
-const INDEXES = 'SELECT i.table_name AS "table", i.index_name AS "name", DBMS_METADATA.GET_DDL(\'INDEX\', i.index_name) AS "ddl" ' +
+const INDEXES = 'SELECT i.table_name AS "table", i.index_name AS "name", i.visibility AS "visibility", ' +
+    'DBMS_METADATA.GET_DDL(\'INDEX\', i.index_name) AS "ddl" ' +
     'FROM user_indexes i WHERE i.index_type NOT IN (\'LOB\', \'IOT - TOP\') AND NOT (i.table_owner = USER AND i.table_name IN ' +
     '(SELECT table_name FROM user_tables WHERE secondary = \'Y\'))';
 
 /**
- * The columns of views (frozen when the view was created, so the view's text alone can hide a
- * change of a column it selects).
- */
-const VIEW_COLUMNS = 'SELECT c.table_name AS "table", c.column_name AS "name", c.data_type AS "type", c.data_length AS "length", ' +
-    'c.char_length AS "charLength", c.char_used AS "charUsed", c.data_precision AS "precision", c.data_scale AS "scale", ' +
-    'c.nullable AS "nullable" FROM user_tab_columns c JOIN user_views v ON v.view_name = c.table_name';
-
-/**
- * Views, sequences (not those of identity columns), triggers (with their table or view when
- * it is the user's own), routines (functions, procedures, packages with their bodies) and types
- * (with their bodies), each with its definition.
+ * Views and materialized views (whose table is read as a table), sequences (not those of
+ * identity columns), triggers (with their table or view when it is the user's own; not those
+ * of a table in the recycle bin), routines (functions, procedures, packages with their bodies)
+ * and types (with their bodies), each with its definition.
  */
 const DEFINITIONS = [
     'SELECT \'view\' AS "kind", NULL AS "table", view_name AS "name", DBMS_METADATA.GET_DDL(\'VIEW\', view_name) AS "ddl" FROM user_views',
+    'SELECT \'materialized view\', NULL, mview_name, DBMS_METADATA.GET_DDL(\'MATERIALIZED_VIEW\', mview_name) FROM user_mviews',
     'SELECT \'sequence\', NULL, s.sequence_name, DBMS_METADATA.GET_DDL(\'SEQUENCE\', s.sequence_name) FROM user_sequences s ' +
     'WHERE NOT EXISTS (SELECT 1 FROM user_tab_identity_cols c WHERE c.sequence_name = s.sequence_name)',
     'SELECT \'trigger\', CASE WHEN table_owner = USER THEN table_name END, trigger_name, DBMS_METADATA.GET_DDL(\'TRIGGER\', trigger_name) ' +
-    'FROM user_triggers WHERE trigger_name NOT LIKE \'BIN$%\'',
+    'FROM user_triggers t WHERE NOT EXISTS (SELECT 1 FROM user_recyclebin r WHERE r.object_name = t.trigger_name)',
     'SELECT CASE WHEN object_type = \'TYPE\' THEN \'type\' ELSE \'routine\' END, NULL, object_name, ' +
     'DBMS_METADATA.GET_DDL(object_type, object_name) FROM user_objects ' +
     'WHERE object_type IN (\'FUNCTION\', \'PROCEDURE\', \'PACKAGE\', \'TYPE\') AND generated = \'N\'',
 ].join(' UNION ALL ');
 
 /**
- * Comments on tables, views and their columns, named like those of postgres: `table`, `view`,
- * `column.<name>`.
+ * Comments on tables, views, materialized views and their columns, named like those of
+ * postgres: `table`, `view`, `column.<name>`.
  */
-const COMMENTS = 'SELECT table_name AS "table", LOWER(table_type) AS "name", comments AS "definition" FROM user_tab_comments ' +
-    'WHERE comments IS NOT NULL AND table_type IN (\'TABLE\', \'VIEW\') ' +
+const COMMENTS = 'SELECT c.table_name AS "table", LOWER(c.table_type) AS "name", c.comments AS "definition" FROM user_tab_comments c ' +
+    'WHERE c.comments IS NOT NULL AND c.table_type IN (\'TABLE\', \'VIEW\') ' +
+    'AND NOT EXISTS (SELECT 1 FROM user_mviews m WHERE m.container_name = c.table_name) ' +
+    'UNION ALL SELECT mview_name, \'view\', comments FROM user_mview_comments WHERE comments IS NOT NULL ' +
     'UNION ALL SELECT table_name, \'column.\' || column_name, comments FROM user_col_comments WHERE comments IS NOT NULL';
 
 /**
@@ -123,7 +123,6 @@ export const ORACLE_STATEMENTS = {
     generated: GENERATED,
     tables: TABLES,
     indexes: INDEXES,
-    viewColumns: VIEW_COLUMNS,
     definitions: DEFINITIONS,
     comments: COMMENTS,
 };
