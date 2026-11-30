@@ -218,7 +218,9 @@ For C, run the chain on a third database, initialize a data source with the base
 stay as the chain left it.
 
 `getSchemaSnapshot(dataSourceOrOptions, { queryRunner?, ignoreTables? })` reads a normalized, sorted description and
-writes nothing. `compareSchemaSnapshots(expected, actual)` returns the differences, sorted by path. Each has a `kind`:
+writes nothing. A query runner is one session: a second snapshot on a runner which still reads one throws a
+`SchemaSnapshotError`. `compareSchemaSnapshots(expected, actual)` returns the differences, sorted by path. Each has a
+`kind`:
 
 - `missing`: the element is in the expected snapshot only.
 - `extra`: the element is in the actual snapshot only.
@@ -245,7 +247,9 @@ What a snapshot covers:
 - No schema or database qualifier is recorded. On postgres the read sets `search_path` to the target schema alone
   (and puts the previous value back), so a type or function of that schema prints unqualified. Cockroachdb, mssql and
   oracle still qualify one (`'b'::app.status`, `[app].[f]`, `"APP"."F"`), so the qualifier of the own schema is
-  removed from every expression and definition, outside literals and quoted names. An expression whose quoting can not
+  removed from every expression and definition, outside literals and quoted names. A quoted qualifier is compared by
+  the name it stands for (`[[app]]]` is the schema `[app]`). On oracle the own schema is the session user, whose
+  tables the `USER_*` views list, whatever `CURRENT_SCHEMA` says. An expression whose quoting can not
   be read for sure (a comment, an oracle q-quote, an `N'...'` literal, a quote inside a quoted name) is left as it is:
   the same DDL in two schemas may then differ, but a literal never changes. The same DDL in two schemas (oracle: two
   users) compares equal on postgres, cockroachdb, mssql and oracle; mysql and mariadb were not checked across
@@ -254,10 +258,12 @@ What a snapshot covers:
 - Views are the typeorm view entities, which typeorm records in its metadata table.
 - Column properties compared: type, length, precision, scale, nullability, default, generation (strategy, type,
   expression, identity `ALWAYS`, `BY DEFAULT` or oracle `BY DEFAULT ON NULL`), charset, collation, unsigned, enum
-  values and enum type name, array, comment, `ON UPDATE` (mysql, mariadb, cockroachdb), spatial type and SRID, and
-  `options`: `INVISIBLE` (mysql, mariadb, oracle), `SPARSE` or `COLUMN_SET` (mssql). An oracle `DEFAULT ON NULL`
-  reads as the default `ON NULL <value>`. Also compared: table comments, postgres exclusion constraints, and
-  deferrable primary keys, unique constraints and foreign keys (postgres, oracle).
+  values in declaration order (postgres compares and sorts by it, a mysql enum stores its ordinal; read from the
+  catalogue on postgres, cockroachdb, mysql and mariadb) and enum type name, array, comment, `ON UPDATE` (mysql,
+  mariadb, cockroachdb), spatial type and SRID, and `options`: `INVISIBLE` (mysql, mariadb, oracle), `SPARSE` or
+  `COLUMN_SET` (mssql). An oracle `DEFAULT ON NULL` reads as the default `ON NULL <value>`. Also compared: table
+  comments, postgres exclusion constraints, and deferrable primary keys, unique constraints and foreign keys
+  (postgres, oracle).
 - Table `options`: mariadb `SYSTEM VERSIONED`, mssql `SYSTEM_VERSIONED_TEMPORAL_TABLE` or `HISTORY_TABLE`.
 - Every column comes from the catalogue, which lists the columns typeorm must have read (columns the server adds,
   such as the cockroachdb implicit key or an unused oracle column, are left out). A column typeorm skips
@@ -268,16 +274,23 @@ What a snapshot covers:
   catalogue `definition` (`pg_get_constraintdef`), so options typeorm does not model differ too: `NULLS NOT DISTINCT`,
   `INCLUDE`, `NOT VALID`, `MATCH FULL`, `NO INHERIT`, index parameters. A cockroachdb unique carries its index
   definition, with `STORING`, `NOT VISIBLE` and a partial `WHERE`.
+- A foreign key keeps `referencedTable` unqualified. When the referenced table is in another schema (mssql), user
+  (oracle) or database (mysql, mariadb), its `definition` names it (`REFERENCES "archive".customer`), so a switch to
+  a same named table elsewhere differs. On postgres and cockroachdb `pg_get_constraintdef` qualifies it already.
 - On mssql and oracle the constraints come from the catalogue, not from typeorm, whose reader loses the key order and
   (oracle) every constraint with a generated name. A name the server generated (`PK__gadget__3213E83F`,
   `SYS_C008123`) is left out, so an unnamed constraint is matched by its columns or expression. The definition holds
   what typeorm does not model: a descending key part, a clustered key and `IGNORE_DUP_KEY` (mssql), a disabled or
   untrusted foreign key or check (mssql), a deferrable, disabled, not validated or `RELY` constraint and the backing
   index of a key when it is named otherwise or not unique (oracle). Oracle's own NOT NULL checks are left out where
-  the column reports itself NOT NULL.
+  the column reports itself NOT NULL. An oracle check is compared by its full condition (`search_condition`, not the
+  `search_condition_vc` cut at 4000 bytes).
+- A mysql or mariadb primary key carries its definition with the direction of each part (`PRIMARY KEY (a DESC, b)`),
+  an ascending part written with or without `ASC` alike.
 - Checks of mysql and mariadb come from `information_schema.check_constraints` (typeorm reads none), with
   `NOT ENFORCED` on mysql.
-- Indexes of postgres and cockroachdb come from `pg_index`, without the ones which own a primary key, unique or
+- Indexes of postgres and cockroachdb come from `pg_index` (key columns from `indkey`, the predicate from
+  `pg_get_expr(indpred)`), without the ones which own a primary key, unique or
   exclusion constraint (those appear as the primary key, as uniques or as exclusions). Cockroachdb reports every
   unique index as a unique constraint, so a `CREATE UNIQUE INDEX` appears under `uniques` there. Indexes of mysql and
   mariadb come from `information_schema.statistics`, with prefix length and direction per part, the index type and
@@ -314,8 +327,11 @@ Limits:
   (`attgenerated`), oracle 12.2 or later (`search_condition_vc`), and read checks on mysql 8.0.16 or later.
 - A generated column created by raw DDL, with no `typeorm_metadata` table, makes typeorm's table reader throw, so the
   snapshot throws too. Create the table (typeorm does so on its first schema sync) to snapshot such a schema.
-- A cockroachdb column line whose `ON UPDATE` can not be read for sure, and a mariadb server whose
-  `check_constraints` lacks `TABLE_NAME` (before 10.2.22), throw a `SchemaSnapshotError` rather than compare less.
+- A cockroachdb column line whose `ON UPDATE` can not be read for sure, mysql or mariadb enum labels which can not be
+  read for sure, an oracle check without a readable full condition, and a mariadb server whose `check_constraints`
+  lacks `TABLE_NAME` (before 10.2.22) throw a `SchemaSnapshotError` rather than compare less. A table listed in
+  `ignoreTables` is not read. Better-sqlite3 and mssql report the enum labels typeorm reads from the check in its
+  order, so a reordered list differs there although its order means nothing.
 - better-sqlite3 does not report the expression of a generated column, so a table with one throws a
   `SchemaSnapshotError`; list it in `ignoreTables` to snapshot the rest.
 - The snapshot API is experimental and may change in a minor release.
