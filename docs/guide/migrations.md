@@ -166,14 +166,13 @@ declare it as above.
 
 ### Checking a baseline
 
-A baseline replaces the chain, so a test should compare the schemas both create. Build the schema three ways and
-compare the snapshots. A snapshot holds only the properties listed below, so equal snapshots mean that the baseline
-and the chain agree on those, not that the schemas are identical (triggers and sequence options, for instance, are
-not compared):
+A baseline replaces the chain, so a test should prove that both build the same schema. Build it three ways and
+compare the snapshots:
 
-- A: a fresh database, the legacy chain run by typeorm's own runner.
-- B: a fresh database, the baseline run by `runDatabaseMigrations`.
-- C: a database which ran the chain, then adopts the baseline.
+- A: an empty database, the legacy chain run by typeorm's own runner.
+- B: an empty database, the baseline run by `runDatabaseMigrations`.
+- C: an empty database, the legacy chain, then `runDatabaseMigrations` adopts the baseline. Adoption only inserts
+  the baseline row, so the schema must stay as the chain left it.
 
 ```typescript
 import { DataSource } from 'typeorm';
@@ -187,154 +186,200 @@ import {
 } from 'typeorm-extension';
 import { Baseline1795000000000 } from '../src/migrations/baseline';
 
-// One empty database per call, with the migrations of the project for the given run.
+// Drop and create the test database (postgres: a database, not a schema, of its own).
+declare function resetDatabase(): Promise<void>;
+// The options of the test database, with the given migrations.
 declare function createOptions(migrations: DataSourceOptions['migrations']): DataSourceOptions;
 declare const legacyMigrations: NonNullable<DataSourceOptions['migrations']>;
 
+async function withDataSource<T>(
+    migrations: DataSourceOptions['migrations'],
+    fn: (dataSource: DataSource) => Promise<T>,
+): Promise<T> {
+    const dataSource = new DataSource(createOptions(migrations));
+    await dataSource.initialize();
+
+    try {
+        return await fn(dataSource);
+    } finally {
+        await dataSource.destroy();
+    }
+}
+
 describe('baseline', () => {
     it('creates the schema of the legacy chain', async () => {
-        const chain = new DataSource(createOptions(legacyMigrations));
-        await chain.initialize();
-        await chain.runMigrations();
-        const expected = await getSchemaSnapshot(chain);
-        await chain.destroy();
+        // A: the legacy chain
+        await resetDatabase();
+        const expected = await withDataSource(legacyMigrations, async (dataSource) => {
+            await dataSource.runMigrations();
+            return getSchemaSnapshot(dataSource);
+        });
 
-        const fresh = new DataSource(createOptions([Baseline1795000000000]));
-        await fresh.initialize();
-        await runDatabaseMigrations(fresh);
-        const actual = await getSchemaSnapshot(fresh);
-        await fresh.destroy();
+        // B: a fresh install from the baseline
+        await resetDatabase();
+        const installed = await withDataSource([Baseline1795000000000], async (dataSource) => {
+            await runDatabaseMigrations(dataSource);
+            return getSchemaSnapshot(dataSource);
+        });
 
-        expect(compareSchemaSnapshots(expected, actual)).toEqual([]);
+        expect(compareSchemaSnapshots(expected, installed)).toEqual([]);
 
-        // ... or throw a SchemaSnapshotError listing the differences
-        assertSchemaSnapshotsEqual(expected, actual);
+        // C: the legacy chain, then the baseline adopted
+        await resetDatabase();
+        await withDataSource(legacyMigrations, (dataSource) => dataSource.runMigrations());
+        const adopted = await withDataSource([Baseline1795000000000], async (dataSource) => {
+            await runDatabaseMigrations(dataSource);
+            return getSchemaSnapshot(dataSource);
+        });
+
+        // or throw a SchemaSnapshotError listing the differences
+        assertSchemaSnapshotsEqual(expected, adopted);
     });
 });
 ```
 
-For C, run the chain on a third database, initialize a data source with the baseline in its `migrations` list, call
-`runDatabaseMigrations` and compare its snapshot with A. Adoption only inserts the baseline row, so the schema must
-stay as the chain left it.
+#### What a snapshot holds
 
-`getSchemaSnapshot(dataSourceOrOptions, { queryRunner?, ignoreTables? })` reads a normalized, sorted description and
-writes nothing. A query runner is one session: a second snapshot on a runner which still reads one throws a
-`SchemaSnapshotError`. `compareSchemaSnapshots(expected, actual)` returns the differences, sorted by path. Each has a
-`kind`:
+`getSchemaSnapshot(dataSourceOrOptions, { queryRunner?, ignoreTables? })` reads the schema from the database's own
+catalogue and writes nothing. It returns `{ objects }`, one object per thing DDL created, sorted by kind, table and
+name:
 
-- `missing`: the element is in the expected snapshot only.
-- `extra`: the element is in the actual snapshot only.
-- `changed`: both have it and `expected` and `actual` hold the two values.
+```typescript
+type SchemaSnapshotObject = {
+    kind: SchemaSnapshotObjectKind,
+    table: string | null, // the table the object belongs to, null for one which belongs to none
+    name: string,         // unqualified, unique per kind and table
+    definition: string,   // the normalized definition text
+};
+```
 
-| Path                                                        | Names                                           |
-|-------------------------------------------------------------|-------------------------------------------------|
-| `tables.<table>`                                            | a table                                         |
-| `tables.<table>.columns.<column>[.<property>]`              | a column, or one property of it                 |
-| `tables.<table>.comment`                                    | the table comment                               |
-| `tables.<table>.primaryKey`                                 | the primary key                                 |
-| `tables.<table>.indices\|uniques\|foreignKeys.<key>`        | the name, or the columns joined by `,` if unnamed |
-| `tables.<table>.checks\|exclusions.<key>`                   | the name, or the expression if unnamed          |
-| `views.<view>`                                              | a view                                          |
+| `kind`       | `table`                   | `name` and `definition`                                                       |
+|--------------|---------------------------|-------------------------------------------------------------------------------|
+| `table`      | null                      | the table; its table-level definition only (partitioning, engine and charset, system versioning, `WITHOUT ROWID`, ...), never its columns |
+| `column`     | its table                 | the column; its full definition without the name (type, nullability, default, identity or generation, collation, visibility, ...) |
+| `index`      | its table                 | an index which backs no constraint (oracle: every index)                     |
+| `constraint` | its table                 | primary key, unique, foreign key, check and exclusion constraints           |
+| `comment`    | the table it belongs to   | `table`, `view`, `column.<name>`, `index.<name>`, `routine.<signature>`, ...; the comment text |
+| `view`       | null                      | a view or materialized view                                                   |
+| `trigger`    | its table                 | a trigger                                                                     |
+| `rule`, `policy` | its table             | a postgres rule or row level security policy                                  |
+| `routine`    | null                      | a function, procedure or package (postgres and cockroachdb: keyed `name(arguments)`) |
+| `sequence`   | null                      | a sequence, without its current value                                         |
+| `type`       | null                      | a user-defined type (postgres enum, domain, composite and range types, cockroachdb enums, mssql alias types, oracle object types) |
+| `collation`  | null                      | a postgres collation                                                          |
+| `extension`  | null                      | a postgres extension, by name only. Extensions belong to the database, so every one but plpgsql counts, whatever schema it was installed into |
 
-Entries which share a key (unnamed duplicates) are matched pairwise first. When one entry of the key is left on each
-side, it is reported as `changed` at the bare key. Otherwise the leftover entries are reported as `missing` or `extra`
-with a `#<n>` suffix, such as `tables.gadget.indices.a,b#1`.
+Column order does not count, since a column is an object of its own. `compareSchemaSnapshots(expected, actual)`
+matches the objects by `kind`, `table` and `name` (identical duplicates pair off) and returns the differences, sorted
+the same way:
 
-What a snapshot covers:
+```typescript
+type SchemaSnapshotDifference = {
+    kind: SchemaSnapshotObjectKind,
+    table: string | null,
+    name: string,
+    type: 'missing' | 'extra' | 'changed',
+    expected?: string, // the definition in the expected snapshot (missing, changed)
+    actual?: string,   // the definition in the actual snapshot (extra, changed)
+};
+```
 
-- The current schema only. The migrations and metadata tables are left out, and `ignoreTables` lists further ones
-  (unqualified names), for a database other projects share.
-- No schema or database qualifier is recorded. On postgres the read sets `search_path` to the target schema alone
-  (and puts the previous value back), so a type or function of that schema prints unqualified. Cockroachdb, mssql and
-  oracle still qualify one (`'b'::app.status`, `[app].[f]`, `"APP"."F"`), so the qualifier of the own schema is
-  removed from every expression and definition, outside literals and quoted names. A quoted qualifier is compared by
-  the name it stands for (`[[app]]]` is the schema `[app]`). On oracle the own schema is the session user, whose
-  tables the `USER_*` views list, whatever `CURRENT_SCHEMA` says. An expression whose quoting can not
-  be read for sure (a comment, an oracle q-quote, an `N'...'` literal, a quote inside a quoted name) is left as it is:
-  the same DDL in two schemas may then differ, but a literal never changes. The same DDL in two schemas (oracle: two
-  users) compares equal on postgres, cockroachdb, mssql and oracle; mysql and mariadb were not checked across
-  databases.
-- Constraint and index names are compared. A readable name against a hashed one is a difference.
-- Views are the typeorm view entities, which typeorm records in its metadata table.
-- Column properties compared: type, length, precision, scale, nullability, default, generation (strategy, type,
-  expression, identity `ALWAYS`, `BY DEFAULT` or oracle `BY DEFAULT ON NULL`), charset, collation, unsigned, enum
-  values in declaration order (postgres compares and sorts by it, a mysql enum stores its ordinal; read from the
-  catalogue on postgres, cockroachdb, mysql and mariadb) and enum type name, array, comment, `ON UPDATE` (mysql,
-  mariadb, cockroachdb), spatial type and SRID, and `options`: `INVISIBLE` (mysql, mariadb, oracle), `SPARSE` or
-  `COLUMN_SET` (mssql). An oracle `DEFAULT ON NULL` reads as the default `ON NULL <value>`. Also compared: table
-  comments, postgres exclusion constraints, and deferrable primary keys, unique constraints and foreign keys
-  (postgres, oracle).
-- Table `options`: mariadb `SYSTEM VERSIONED`, mssql `SYSTEM_VERSIONED_TEMPORAL_TABLE` or `HISTORY_TABLE`.
-- Every column comes from the catalogue, which lists the columns typeorm must have read (columns the server adds,
-  such as the cockroachdb implicit key or an unused oracle column, are left out). A column typeorm skips
-  (a cockroachdb `NOT VISIBLE` column) makes the snapshot throw a `SchemaSnapshotError` instead of leaving it out.
-- The expression and kind of a generated column are read from the server, not from typeorm's metadata table, so a
-  column created or changed by raw DDL is compared too.
-- On postgres and cockroachdb every primary key, unique, foreign key, check and exclusion constraint also carries its
-  catalogue `definition` (`pg_get_constraintdef`), so options typeorm does not model differ too: `NULLS NOT DISTINCT`,
-  `INCLUDE`, `NOT VALID`, `MATCH FULL`, `NO INHERIT`, index parameters. A cockroachdb unique carries its index
-  definition, with `STORING`, `NOT VISIBLE` and a partial `WHERE`.
-- A foreign key keeps `referencedTable` unqualified. When the referenced table is in another schema (mssql), user
-  (oracle) or database (mysql, mariadb), its `definition` names it (`REFERENCES "archive".customer`), so a switch to
-  a same named table elsewhere differs. On postgres and cockroachdb `pg_get_constraintdef` qualifies it already.
-- On mssql and oracle the constraints come from the catalogue, not from typeorm, whose reader loses the key order and
-  (oracle) every constraint with a generated name. A name the server generated (`PK__gadget__3213E83F`,
-  `SYS_C008123`) is left out, so an unnamed constraint is matched by its columns or expression. The definition holds
-  what typeorm does not model: a descending key part, a clustered key and `IGNORE_DUP_KEY` (mssql), a disabled or
-  untrusted foreign key or check (mssql), a deferrable, disabled, not validated or `RELY` constraint and the backing
-  index of a key when it is named otherwise or not unique (oracle). Oracle's own NOT NULL checks are left out where
-  the column reports itself NOT NULL. An oracle check is compared by its full condition (`search_condition`, not the
-  `search_condition_vc` cut at 4000 bytes).
-- A mysql or mariadb primary key carries its definition with the direction of each part (`PRIMARY KEY (a DESC, b)`),
-  an ascending part written with or without `ASC` alike.
-- Checks of mysql and mariadb come from `information_schema.check_constraints` (typeorm reads none), with
-  `NOT ENFORCED` on mysql.
-- Indexes of postgres and cockroachdb come from `pg_index` (key columns from `indkey`, the predicate from
-  `pg_get_expr(indpred)`), without the ones which own a primary key, unique or
-  exclusion constraint (those appear as the primary key, as uniques or as exclusions). Cockroachdb reports every
-  unique index as a unique constraint, so a `CREATE UNIQUE INDEX` appears under `uniques` there. Indexes of mysql and
-  mariadb come from `information_schema.statistics`, with prefix length and direction per part, the index type and
-  whether the index is invisible (mysql) or ignored (mariadb). Mssql indexes come from `sys.indexes`, with key order,
-  direction, included columns (by name), the filter, `IGNORE_DUP_KEY` and the clustered, columnstore or disabled
-  state. Oracle indexes come from `user_indexes`, with key order, direction, the expression of a function-based
-  index, the index type and whether it is invisible. Expression, filtered and partial indexes are compared by their
-  definition. Better-sqlite3 uses the indices typeorm reads.
-- Comments come from the catalogue on cockroachdb, oracle and mssql (the `MS_Description` extended property).
-- The column order of a primary key or unique constraint is compared on every driver but better-sqlite3, read from
-  the catalogue. There the key columns are sorted, so `(a, b)` and `(b, a)` compare equal.
+A baseline which forgets a hand-written index reports exactly that index as `missing`, with its definition in
+`expected`.
 
-What it does not compare:
+The snapshot covers the current schema (postgres, cockroachdb and mssql: `options.schema` or the current one; mysql
+and mariadb: the database; oracle: the session user; better-sqlite3: `main`). The migrations and metadata tables are
+left out, with everything that belongs to them, and so is every table in `ignoreTables` (unqualified names), for a
+database other projects share. Objects an extension owns, objects the server ships and internal objects (oracle
+`BIN$` and `SYS_` segments, postgres internal triggers, sqlite `sqlite_*`) are left out too.
 
-- the column order of a table, mysql `zerofill` and display width, cockroachdb column families;
-- table options (engine, row format, collation, partitioning, compression, tablespace);
-- sequences and identity seeds (mssql `IDENTITY(1, 1)` against `IDENTITY(5, 1)`, postgres sequence options);
-- index storage options (fill factor, compression, tablespace, mssql data compression), the `parser` and
-  `isNullFiltered` of an index;
-- oracle 23 `DEFAULT ON NULL FOR INSERT AND UPDATE` against `DEFAULT ON NULL`, and an explicit unnamed oracle check
-  `"A" IS NOT NULL` on a column which is NOT NULL as well;
-- comments on indexes and constraints, the values of an enum type beyond the enum of a column;
-- anything typeorm does not model (triggers, hand-made views, extensions, grants).
+How the definitions are normalized:
 
-Limits:
+- The own schema, database or owner is stripped as a qualifier, outside literals, comments and quoted names, so the
+  same DDL in two schemas (oracle: two users) compares equal. A text whose quoting can not be read for sure is left
+  as it is. Comments are free text and are never stripped.
+- Volatile state is removed: sequence current values, the mysql and mariadb `AUTO_INCREMENT` counter, identity
+  high-water marks, definers, owners, object ids and timestamps.
+- Bodies the user wrote (views, triggers and routines on mysql, mariadb, mssql and better-sqlite3, sqlite table
+  elements) have whitespace runs outside literals collapsed. Case and quoting are kept.
 
-- `getSchemaSnapshot` supports postgres, cockroachdb, mysql, mariadb, better-sqlite3, mssql and oracle, and throws a
-  `DriverError` for any other driver.
-- typeorm reads a table name with a dot (`a.b`) as a qualified name, so such a table would be read wrong. The snapshot
-  throws a `SchemaSnapshotError` naming it instead; list it in `ignoreTables` to snapshot the rest. A foreign key may
-  still reference it, and keeps the full name.
-- Verified on postgres 18, cockroachdb v24.3, mysql 9, mariadb 11, SQL Server 2022 and oracle 23 (integration
-  suite) and better-sqlite3 (unit suite). Other versions are untested. The readers need postgres 12 or later
-  (`attgenerated`), oracle 12.2 or later (`search_condition_vc`), and read checks on mysql 8.0.16 or later.
-- A generated column created by raw DDL, with no `typeorm_metadata` table, makes typeorm's table reader throw, so the
-  snapshot throws too. Create the table (typeorm does so on its first schema sync) to snapshot such a schema.
-- A cockroachdb column line whose `ON UPDATE` can not be read for sure, mysql or mariadb enum labels which can not be
-  read for sure, an oracle check without a readable full condition, and a mariadb server whose `check_constraints`
-  lacks `TABLE_NAME` (before 10.2.22) throw a `SchemaSnapshotError` rather than compare less. A table listed in
-  `ignoreTables` is not read. Better-sqlite3 and mssql report the enum labels typeorm reads from the check in its
-  order, so a reordered list differs there although its order means nothing.
-- better-sqlite3 does not report the expression of a generated column, so a table with one throws a
-  `SchemaSnapshotError`; list it in `ignoreTables` to snapshot the rest.
-- The snapshot API is experimental and may change in a minor release.
+#### Generated names
+
+A name the server marks as generated (mssql `is_system_named`, oracle `SYS_C...` constraints, partitions and lob
+segments) or an unnamed sqlite constraint is recorded as `#`, so an unnamed constraint is matched by its definition.
+A name the server generates without marking it (postgres `t_a_check1`, mysql `t_ibfk_1` and `t_chk_1`, cockroachdb
+defaults) is compared by name. Such names depend on the creation order, so a chain which adds constraints in another
+order than the baseline shows a difference although the schemas agree. typeorm names its constraints, so a schema
+typeorm builds is not affected. Name every constraint you write by hand.
+
+#### Refusals
+
+A snapshot is complete or it is refused: when the reader can not read part of the schema, `getSchemaSnapshot` throws
+a [`SchemaSnapshotError`](./errors#schema-snapshot-errors) naming the object kind instead of comparing less. It
+throws for:
+
+- postgres: an aggregate, window function, operator, operator class or family, statistics object, foreign table,
+  text search object, conversion, shell or base type in the schema; postgres before 12.
+- cockroachdb: a comment on another object kind than a table, column, index, constraint, type, schema or database
+  (checked cluster-wide); a trigger whose name needs quotes (v24.3 can not show it); triggers of a table the user
+  has no privilege on.
+- mysql and mariadb: an event, a mariadb package or a mysql JavaScript library; a session with `ANSI_QUOTES`,
+  `NO_FIELD_OPTIONS`, `NO_KEY_OPTIONS`, `NO_TABLE_OPTIONS`, `MYSQL323` or `MYSQL40` in its `sql_mode`, or with
+  `sql_quote_show_create` off; mysql with `show_gipk_in_create_table_and_information_schema` off; a definition the
+  user can not see; a server lacking a catalogue column the reader needs.
+- mssql: an object kind it does not read (memory-optimized, external, graph, file and partitioned tables, xml,
+  spatial and hash indexes, full-text indexes, numbered procedures, table and CLR types, xml schema collections,
+  stand-alone defaults and rules); an encrypted module or one whose text the user can not see; an encrypted, typed
+  xml or ledger column; SQL Server before 2017.
+- oracle: an object kind it does not read (nested, external and object tables, materialized view logs, editioned
+  objects, and every object type besides tables, indexes, views, materialized views, triggers, routines, packages,
+  types, sequences and synonyms); a server lacking a catalogue view.
+- every driver: a definition whose quoting or elements can not be told apart for sure.
+
+Read as the schema owner or an admin: a user who can not see a definition gets a refusal (or, where the server
+silently hides objects from such a user, a snapshot of what it may see).
+
+#### Supported drivers
+
+postgres (12 or later), cockroachdb, mysql, mariadb, better-sqlite3, mssql (SQL Server 2017 or later) and oracle.
+Any other driver throws a `DriverError` before connecting. Tested on postgres 18, cockroachdb v24.3, mysql 9.7,
+mariadb 11.8, SQL Server 2022 and oracle 23 (integration suite) and better-sqlite3 (unit suite). Other versions are
+untested.
+
+#### What is not compared
+
+- Data (seed rows), grants, roles, users and synonyms (mssql, oracle), database-level settings and tablespaces.
+- Storage options: fill factor, compression, segment and partition storage. Oracle prints `COMPRESS` in a table
+  definition, so a compression difference still shows there.
+- Statistics: postgres statistics objects are refused, mssql statistics and oracle extended statistics are left
+  out.
+- The original start of a mysql or mariadb `AUTO_INCREMENT` and of an oracle identity: the catalogue keeps only the
+  current counter or high-water mark.
+- Cockroachdb zone configurations, and whether a cockroachdb materialized view is populated (`WITH NO DATA`).
+  Postgres compares the populated state.
+
+Known spurious differences (never a false equal):
+
+- better-sqlite3 keeps the text as written: a hand-written and a typeorm-written equivalent definition (case,
+  quoting, `INTEGER` against `integer`) differ.
+- A cockroachdb routine is keyed by its arguments as printed, parameter names and defaults included, so renaming a
+  parameter is reported as one routine missing and one extra rather than changed.
+- Oracle compares `BUILD DEFERRED` against `BUILD IMMEDIATE` of a materialized view.
+- A postgres collation copied from another (`FROM "C"`) differs from an explicitly written equivalent.
+- Dropping a user column named `rowid` on cockroachdb leaves the implicit key column named `rowid_1`, which differs
+  from a table built without it.
+- A qualifier strip which can not read the quoting leaves the text alone, and a word equal to the own schema followed
+  by a dot (an alias `app` in database `app`) is read as a qualifier. Keep the own schema qualifier out of routine
+  and view bodies to compare across schemas. Mysql literals are read with backslash escapes, also under
+  `NO_BACKSLASH_ESCAPES`.
+
+Session notes: a query runner is one session, so a second snapshot on a runner which still reads one throws a
+`SchemaSnapshotError`. A given query runner is used and never released; a transaction on it is neither committed nor
+rolled back. The postgres read sets `search_path` to the target schema and puts the previous value back. The oracle
+read sets `DBMS_METADATA` session transforms and resets them to their defaults afterwards, so a transform the caller
+had set is not restored.
+
+The snapshot API is experimental and may change in a minor release.
 
 ### States
 

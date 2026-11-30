@@ -127,11 +127,14 @@ statement. Its `names` property lists the tables or migrations the refusal is ab
 ## Schema snapshot errors
 
 `assertSchemaSnapshotsEqual` throws a `SchemaSnapshotError` when two [schema snapshots](./migrations#checking-a-baseline)
-differ. Its `differences` property holds the list `compareSchemaSnapshots` returns (`path`, `kind` and, for a change,
-`expected` and `actual`), and the message lists one line per difference. The class is experimental.
-`getSchemaSnapshot` throws one too, with no differences, for a table it can not read for sure (a name with a dot, a
-column typeorm skips, an unreadable cockroachdb `ON UPDATE`, mysql enum labels or a full oracle check condition), and
-for a query runner which already reads a snapshot (a query runner is one session).
+differ. Its `differences` property holds the list `compareSchemaSnapshots` returns (`kind`, `table`, `name`, `type`
+and the `expected` and `actual` definitions), and the message lists one difference per entry. The class is
+experimental.
+
+`getSchemaSnapshot` throws one too, with no differences, when it can not read the whole schema: the schema holds an
+object of a kind the reader does not read, a definition can not be read for sure, the server lacks a catalogue view
+or column the reader needs, or the user can not see a definition. The message names the object kind and the reason.
+It also throws one for a query runner which already reads a snapshot (a query runner is one session).
 
 `getSchemaSnapshot` throws a `DriverError` for a driver it has no catalogue reader for (mongodb, for instance), before
 it connects.
