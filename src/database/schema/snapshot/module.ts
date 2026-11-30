@@ -379,12 +379,14 @@ export async function getSchemaSnapshot(
         // postgres prints objects outside the search path qualified: pin it to the target schema
         return await withSchemaSearchPath(runner, () => readSnapshot(dataSource, runner, options.ignoreTables ?? []));
     } finally {
-        if (!options.queryRunner && queryRunner) {
-            await queryRunner.release();
-        }
-
-        if (owned) {
-            await dataSource.destroy();
+        try {
+            if (!options.queryRunner && queryRunner) {
+                await queryRunner.release();
+            }
+        } finally {
+            if (owned) {
+                await dataSource.destroy();
+            }
         }
     }
 }

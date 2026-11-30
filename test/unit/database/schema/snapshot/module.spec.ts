@@ -289,6 +289,35 @@ describe('database/schema/snapshot', () => {
         await dataSource.destroy();
     });
 
+    it('destroys an owned data source when releasing its query runner fails', async () => {
+        const database = databaseFile();
+
+        await exec(database, FIXTURE);
+
+        const create = DataSource.prototype.createQueryRunner;
+        const destroy = vi.spyOn(DataSource.prototype, 'destroy');
+
+        vi.spyOn(DataSource.prototype, 'createQueryRunner').mockImplementation(function createQueryRunner(this: DataSource, ...args) {
+            const runner = create.apply(this, args);
+            const release = runner.release.bind(runner);
+
+            runner.release = async () => {
+                await release();
+
+                throw new Error('release failed');
+            };
+
+            return runner;
+        });
+
+        try {
+            await expect(getSchemaSnapshot(optionsOf(database))).rejects.toThrow('release failed');
+            expect(destroy).toHaveBeenCalledTimes(1);
+        } finally {
+            vi.restoreAllMocks();
+        }
+    });
+
     it('does not read views without a metadata table', async () => {
         const database = databaseFile();
 
