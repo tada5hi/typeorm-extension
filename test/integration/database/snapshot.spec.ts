@@ -467,6 +467,17 @@ describe.runIf(supportsSchemaSnapshot(driver))(`src/database/schema/snapshot (${
             await expect(read).rejects.toThrow('event nightly');
         });
 
+        it.runIf(driver === 'mysql')('refuses a session hiding generated invisible primary keys', async () => {
+            const read = build(MYSQL_SCOPE, [
+                'SET SESSION sql_generate_invisible_primary_key = ON',
+                'CREATE TABLE t (a INT)',
+                'SET SESSION show_gipk_in_create_table_and_information_schema = OFF',
+            ]);
+
+            await expect(read).rejects.toThrow(SchemaSnapshotError);
+            await expect(read).rejects.toThrow('show_gipk_in_create_table_and_information_schema');
+        });
+
         it('refuses a session quoting names with double quotes', async () => {
             const read = build(MYSQL_SCOPE, [
                 'CREATE TABLE t (a INT)',

@@ -12,6 +12,10 @@ type Recorded = {
     session?: Row,
     unread?: Row[],
     libraries?: Row[],
+    /**
+     * `show_gipk_in_create_table_and_information_schema`, or `unknown` for a server without it.
+     */
+    gipk?: number | 'unknown',
     objects?: Row[],
     /**
      * The rows of each `SHOW CREATE ...` statement.
@@ -45,6 +49,14 @@ function createQueryRunner(recorded: Recorded, log: string[] = []): QueryRunner 
 
             if (key && key === recorded.missing) {
                 throw Object.assign(new Error('Unknown column \'action_order\' in \'field list\''), { errno: 1054 });
+            }
+
+            if (key === 'gipk') {
+                if (recorded.gipk === 'unknown') {
+                    throw Object.assign(new Error('Unknown system variable'), { errno: 1193 });
+                }
+
+                return [{ shown: recorded.gipk ?? 1 }];
             }
 
             if (key === 'session') {
@@ -327,8 +339,17 @@ describe('database/schema/snapshot/mysql', () => {
         ['ANSI_QUOTES', { mode: 'ANSI_QUOTES,STRICT_TRANS_TABLES' }],
         ['NO_TABLE_OPTIONS', { mode: 'PIPES_AS_CONCAT,ANSI_QUOTES,ORACLE,NO_KEY_OPTIONS,NO_TABLE_OPTIONS,NO_FIELD_OPTIONS' }],
         ['sql_quote_show_create', { quoted: 0 }],
+        ['MYSQL323', { mode: 'MYSQL323,HIGH_NOT_PRECEDENCE' }],
+        ['MYSQL40', { mode: 'MYSQL40,HIGH_NOT_PRECEDENCE' }],
     ])('refuses a session whose %s changes what SHOW CREATE prints', async (_, session) => {
         await expect(read({ session })).rejects.toThrow(SchemaSnapshotError);
+    });
+
+    it('refuses a mysql session hiding generated invisible primary keys', async () => {
+        await expect(read({ gipk: 0 })).rejects.toThrow('show_gipk_in_create_table_and_information_schema');
+        // mysql before 8.0.30 has neither the keys nor the variable; mariadb is not asked
+        await expect(read({ gipk: 'unknown' })).resolves.toEqual([]);
+        await expect(read({ type: 'mariadb', gipk: 0 })).resolves.toEqual([]);
     });
 
     it('refuses an object whose definition it can not see', async () => {

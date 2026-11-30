@@ -8,6 +8,11 @@ const SESSION = 'SELECT VERSION() AS `version`, @@SESSION.sql_mode AS `mode`, @@
     '(SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = \'information_schema\' AND table_name = \'LIBRARIES\') AS `libraries`';
 
 /**
+ * Whether mysql (8.0.30 and later) shows generated invisible primary keys in `SHOW CREATE TABLE`.
+ */
+const GIPK = 'SELECT @@SESSION.show_gipk_in_create_table_and_information_schema AS `shown`';
+
+/**
  * Objects of the database the reader does not read: events, and routines other than
  * procedures and functions (mariadb packages).
  */
@@ -38,6 +43,7 @@ const OBJECTS = 'SELECT CASE WHEN table_type IN (\'BASE TABLE\', \'SYSTEM VERSIO
  */
 export const MYSQL_STATEMENTS = {
     session: SESSION,
+    gipk: GIPK,
     unread: UNREAD,
     libraries: LIBRARIES,
     objects: OBJECTS,

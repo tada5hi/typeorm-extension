@@ -1,4 +1,3 @@
-import type { DataSourceOptions } from 'typeorm';
 import { SchemaSnapshotError } from '../../../../errors/schema-snapshot';
 import { collapseWhitespace, isExcluded, splitElements } from '../normalize';
 import { decodeSnapshotName, tokenizeSnapshotExpression } from '../tokens';
@@ -29,17 +28,21 @@ const SHOW: Record<string, [string, SchemaSnapshotObjectKind]> = {
 };
 
 /**
- * Session sql modes under which `SHOW CREATE` quotes names with `"` or leaves options out.
+ * Session sql modes under which `SHOW CREATE` quotes names with `"` or leaves options out
+ * (mariadb `MYSQL323` and `MYSQL40` print `TYPE=` without charset, collation and index comments).
  */
-const MODES = /\b(?:ANSI_QUOTES|NO_FIELD_OPTIONS|NO_KEY_OPTIONS|NO_TABLE_OPTIONS)\b/;
+const MODES = /\b(?:ANSI_QUOTES|NO_FIELD_OPTIONS|NO_KEY_OPTIONS|NO_TABLE_OPTIONS|MYSQL323|MYSQL40)\b/;
 
 /**
- * A literal, a quoted name, the start of an executable comment or a comment end.
+ * A literal, a quoted name, the start of an executable comment (mariadb: also `/*M!`) or a
+ * comment end.
  */
-const UNWRAP: Record<Type, RegExp> = {
-    mysql: /'(?:\\[\s\S]|''|[^'\\])*'|"(?:\\[\s\S]|""|[^"\\])*"|`(?:``|[^`])*`|\/\*!\d*|\*\//g,
-    mariadb: /'(?:\\[\s\S]|''|[^'\\])*'|"(?:\\[\s\S]|""|[^"\\])*"|`(?:``|[^`])*`|\/\*M?!\d*|\*\//g,
-};
+function unwrapPattern(type: Type): RegExp {
+    const mariadb = type === 'mariadb' ? 'M?' : '';
+    const literals = String.raw`'(?:\\[\s\S]|''|[^'\\])*'|"(?:\\[\s\S]|""|[^"\\])*"`;
+
+    return new RegExp(`${literals}|\`(?:\`\`|[^\`])*\`|\\/\\*${mariadb}!\\d*|\\*\\/`, 'g');
+}
 
 function tokensOf(text: string, type: Type, kind: SchemaSnapshotObjectKind): SnapshotToken[] {
     const tokens = tokenizeSnapshotExpression(text, type);
@@ -63,7 +66,7 @@ function textOf(tokens: SnapshotToken[], type: Type): string {
  */
 function unwrap(text: string, type: Type): string {
     let open = false;
-    const out = text.replace(UNWRAP[type], (match) => {
+    const out = text.replace(unwrapPattern(type), (match) => {
         if (match.startsWith('/*')) {
             if (open) {
                 throw SchemaSnapshotError.notReadable('table', `executable comments of the definition nest: ${text}`);
@@ -189,6 +192,26 @@ function withoutDefiner(text: string, type: Type, kind: SchemaSnapshotObjectKind
 }
 
 /**
+ * Whether mysql shows generated invisible primary keys in `SHOW CREATE TABLE`; a server before
+ * 8.0.30 has no such keys (nor the variable: errno 1193).
+ */
+async function isGipkShown(context: SnapshotReadContext): Promise<boolean> {
+    try {
+        const [row] = await context.queryRunner.query(MYSQL_STATEMENTS.gipk) as Row[];
+
+        return Number(row?.shown) !== 0;
+    } catch (error) {
+        const { errno, driverError } = error as { errno?: number, driverError?: { errno?: number } };
+
+        if ((errno ?? driverError?.errno) === 1193) {
+            return true;
+        }
+
+        throw error;
+    }
+}
+
+/**
  * Read the current database of mysql (tested on 9.7) or mariadb (tested on 11.8) from the
  * server's own `SHOW CREATE` text; `information_schema` only lists the objects:
  *
@@ -229,6 +252,11 @@ export const readMysqlSnapshot: SnapshotReader = async (context: SnapshotReadCon
     if (MODES.test(session.mode as string) || Number(session.quoted) !== 1) {
         throw SchemaSnapshotError.notReadable('table', 'SHOW CREATE does not print backtick-quoted, complete definitions under ' +
             `sql_mode ${session.mode} and sql_quote_show_create ${session.quoted}`);
+    }
+
+    if (type === 'mysql' && !await isGipkShown(context)) {
+        throw SchemaSnapshotError.notReadable('table', 'SHOW CREATE TABLE hides generated invisible primary keys under ' +
+            'show_gipk_in_create_table_and_information_schema OFF');
     }
 
     const unread = [
