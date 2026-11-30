@@ -6,7 +6,7 @@ import {
     it,
 } from 'vitest';
 import type { SchemaSnapshot, SchemaSnapshotOptions } from '../../../src';
-import { compareSchemaSnapshots, getSchemaSnapshot } from '../../../src';
+import { SchemaSnapshotError, compareSchemaSnapshots, getSchemaSnapshot } from '../../../src';
 import type { IntegrationDriver } from '../../data/typeorm/integration';
 import {
     createIntegrationDataSourceOptions,
@@ -14,7 +14,7 @@ import {
     useIntegrationDriver,
 } from '../../data/typeorm/integration';
 import { SNAPSHOT_PROBES } from '../../data/typeorm/snapshot-probes';
-import { postgresSchemaScript } from '../../data/typeorm/snapshot-probes/postgres';
+import { POSTGRES_UNREAD_OBJECTS, postgresSchemaScript } from '../../data/typeorm/snapshot-probes/postgres';
 
 const driver = useIntegrationDriver();
 
@@ -34,7 +34,12 @@ type ProbeScope = {
 
 function postgresScope(schema: string): ProbeScope {
     return {
-        drop: [`DROP SCHEMA IF EXISTS ${schema} CASCADE`],
+        // the database level objects some probes create go with it
+        drop: [
+            `DROP SCHEMA IF EXISTS ${schema} CASCADE`,
+            'DROP ACCESS METHOD IF EXISTS snapshot_heap',
+            'DROP FOREIGN DATA WRAPPER IF EXISTS snapshot_fdw CASCADE',
+        ],
         create: [`CREATE SCHEMA ${schema}`],
         options: { schema },
         session: [`SET search_path TO ${schema}`],
@@ -215,10 +220,17 @@ describe.runIf(supportsSchemaSnapshot(driver))(`src/database/schema/snapshot (${
                 'CREATE TRIGGER legacy_bump BEFORE INSERT ON legacy FOR EACH ROW EXECUTE FUNCTION bump()',
                 'COMMENT ON TABLE legacy IS \'old\'',
                 'COMMENT ON COLUMN legacy.n IS \'n\'',
+                'COMMENT ON SEQUENCE legacy_id_seq IS \'ids\'',
                 'CREATE TABLE kept (legacy_id int CONSTRAINT kept_legacy REFERENCES legacy (id))',
-            ], { ignoreTables: ['legacy'] });
+                'CREATE TABLE history (at date NOT NULL CONSTRAINT history_at CHECK (at > \'2000-01-01\')) PARTITION BY RANGE (at)',
+                'CREATE TABLE history_2026 PARTITION OF history FOR VALUES FROM (\'2026-01-01\') TO (\'2027-01-01\') PARTITION BY RANGE (at)',
+                'CREATE TABLE history_2026_h1 PARTITION OF history_2026 FOR VALUES FROM (\'2026-01-01\') TO (\'2026-07-01\')',
+                'CREATE INDEX history_at_index ON history (at)',
+                'COMMENT ON TABLE history_2026 IS \'this year\'',
+            ], { ignoreTables: ['legacy', 'history'] });
+            const ignored = (name: string | null) => !!name && (name.startsWith('legacy') || name.startsWith('history'));
 
-            expect(snapshot.objects.filter((object) => object.table === 'legacy' || (object.table === null && object.name.startsWith('legacy')))).toEqual([]);
+            expect(snapshot.objects.filter((object) => ignored(object.table) || (object.table === null && ignored(object.name)))).toEqual([]);
             expect(snapshot.objects).toContainEqual({
                 kind: 'constraint',
                 table: 'kept',
@@ -226,6 +238,13 @@ describe.runIf(supportsSchemaSnapshot(driver))(`src/database/schema/snapshot (${
                 definition: 'FOREIGN KEY (legacy_id) REFERENCES legacy(id)',
             });
             expect(snapshot.objects).toContainEqual(expect.objectContaining({ kind: 'routine', name: 'bump()' }));
+        });
+
+        it.each(POSTGRES_UNREAD_OBJECTS)('refuses a schema holding a $name', async ({ name, statements }) => {
+            const read = build(POSTGRES_SCOPE, statements);
+
+            await expect(read).rejects.toThrow(SchemaSnapshotError);
+            await expect(read).rejects.toThrow(name);
         });
 
         it('leaves the session as it was', async () => {

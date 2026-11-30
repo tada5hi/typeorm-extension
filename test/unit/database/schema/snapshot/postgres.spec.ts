@@ -35,6 +35,84 @@ function createQueryRunner(rows: Rows, version = 180001): QueryRunner {
     } as unknown as QueryRunner;
 }
 
+type Row = Record<string, unknown>;
+
+function relation(row: Row): Row {
+    return {
+        kind: 'r',
+        persistence: 'p',
+        accessMethod: null,
+        ofType: null,
+        options: null,
+        partitionKey: null,
+        parent: null,
+        bound: null,
+        inherits: null,
+        rowSecurity: false,
+        forceRowSecurity: false,
+        replicaIdentity: 'd',
+        replicaIndex: null,
+        clusterOn: null,
+        populated: true,
+        view: null,
+        ancestors: [],
+        ...row,
+    };
+}
+
+function column(table: string, name: string, type: string, row: Row = {}): Row {
+    return {
+        table,
+        name,
+        type,
+        notNull: false,
+        notNullOptions: null,
+        expression: null,
+        identity: '',
+        generated: '',
+        collation: null,
+        local: true,
+        sequence: null,
+        ...row,
+    };
+}
+
+function type(name: string, row: Row): Row {
+    return {
+        name,
+        labels: null,
+        base: null,
+        collation: null,
+        notNull: false,
+        default: null,
+        checks: null,
+        attributes: null,
+        range: null,
+        ...row,
+    };
+}
+
+/**
+ * A row of a statement which reads `{ table, name, definition }` (and a state) as is.
+ */
+function named(table: string | null, name: string, definition: string, state?: string): Row {
+    return {
+        table,
+        name,
+        definition,
+        ...(state ? { state } : {}),
+    };
+}
+
+function object(kind: string, table: string | null, name: string, definition: string) {
+    return {
+        kind,
+        table,
+        name,
+        definition,
+    };
+}
+
 function read(rows: Rows, version?: number) {
     return readPostgresSnapshot({
         queryRunner: createQueryRunner(rows, version),
@@ -62,482 +140,196 @@ describe('database/schema/snapshot/postgres', () => {
     });
 
     it('normalizes catalogue rows into objects', async () => {
+        const plus = 'CREATE OR REPLACE FUNCTION app.plus(x integer)\n RETURNS integer\n LANGUAGE sql\n IMMUTABLE\nAS $function$ SELECT x + 1 $function$\n';
         const objects = await read({
             relations: [
-                {
-                    name: 'role', 
-                    kind: 'r', 
-                    persistence: 'p', 
-                    options: null, 
-                    partitionKey: null, 
-                    parent: null, 
-                    bound: null, 
-                    inherits: null, 
-                    view: null, 
-                },
-                {
-                    name: 'log', 
-                    kind: 'p', 
-                    persistence: 'p', 
-                    options: null, 
-                    partitionKey: 'RANGE (at)', 
-                    parent: null, 
-                    bound: null, 
-                    inherits: null, 
-                    view: null, 
-                },
-                {
+                relation({
+                    name: 'role',
+                    rowSecurity: true,
+                    forceRowSecurity: true,
+                }),
+                relation({
+                    name: 'log',
+                    kind: 'p',
+                    partitionKey: 'RANGE (at)',
+                    replicaIdentity: 'f',
+                }),
+                relation({
                     name: 'log_2026',
-                    kind: 'r',
-                    persistence: 'p',
-                    options: null,
-                    partitionKey: null,
                     parent: 'log',
                     bound: 'FOR VALUES FROM (\'2026-01-01\') TO (\'2027-01-01\')',
-                    inherits: null,
-                    view: null,
-                },
-                {
-                    name: 'scratch', 
-                    kind: 'r', 
-                    persistence: 'u', 
-                    options: 'fillfactor=70', 
-                    partitionKey: null, 
-                    parent: null, 
-                    bound: null, 
-                    inherits: 'role', 
-                    view: null, 
-                },
-                {
-                    name: 'names', 
-                    kind: 'v', 
-                    persistence: 'p', 
-                    options: 'security_barrier=true', 
-                    partitionKey: null, 
-                    parent: null, 
-                    bound: null, 
-                    inherits: null, 
-                    view: ' SELECT name\n   FROM role;', 
-                },
-                {
-                    name: 'counts', 
-                    kind: 'm', 
-                    persistence: 'p', 
-                    options: null, 
-                    partitionKey: null, 
-                    parent: null, 
-                    bound: null, 
-                    inherits: null, 
-                    view: ' SELECT count(*) AS c\n   FROM "user";', 
-                },
-                {
-                    name: 'legacy', 
-                    kind: 'r', 
-                    persistence: 'p', 
-                    options: null, 
-                    partitionKey: null, 
-                    parent: null, 
-                    bound: null, 
-                    inherits: null, 
-                    view: null, 
-                },
+                    ancestors: ['log'],
+                }),
+                relation({
+                    name: 'scratch',
+                    persistence: 'u',
+                    accessMethod: 'heap2',
+                    options: 'fillfactor=70',
+                    inherits: 'role',
+                    replicaIdentity: 'i',
+                    replicaIndex: 'scratch_key',
+                    clusterOn: 'scratch_key',
+                }),
+                relation({
+                    name: 'typed',
+                    ofType: 'pair',
+                    replicaIdentity: 'n',
+                }),
+                relation({
+                    name: 'names',
+                    kind: 'v',
+                    options: 'security_barrier=true',
+                    view: ' SELECT name\n   FROM role;',
+                }),
+                relation({
+                    name: 'counts',
+                    kind: 'm',
+                    populated: false,
+                    clusterOn: 'counts_c',
+                    view: ' SELECT count(*) AS c\n   FROM "user";',
+                }),
+                relation({ name: 'legacy' }),
+                // a partition of an excluded table goes with it, at any depth
+                relation({
+                    name: 'legacy_2026',
+                    parent: 'legacy',
+                    ancestors: ['legacy'],
+                }),
+                relation({
+                    name: 'legacy_2026_h1',
+                    parent: 'legacy_2026',
+                    ancestors: ['legacy_2026', 'legacy'],
+                }),
             ],
             columns: [
-                {
-                    table: 'role', 
-                    name: 'id', 
-                    type: 'integer', 
-                    notNull: true, 
-                    expression: null, 
-                    identity: 'a', 
-                    generated: '', 
-                    collation: null, 
-                    sequence: IDENTITY, 
-                },
-                {
-                    table: 'role', 
-                    name: 'name', 
-                    type: 'character varying(20)', 
-                    notNull: true, 
-                    expression: null, 
-                    identity: '', 
-                    generated: '', 
-                    collation: 'pg_catalog."C"', 
-                    sequence: null, 
-                },
-                {
-                    table: 'user', 
-                    name: 'id', 
-                    type: 'integer', 
-                    notNull: true, 
-                    expression: 'nextval(\'user_id_seq\'::regclass)', 
-                    identity: '', 
-                    generated: '', 
-                    collation: null, 
-                    sequence: null, 
-                },
-                {
-                    table: 'user', 
-                    name: 'n', 
-                    type: 'bigint', 
-                    notNull: false, 
-                    expression: null, 
-                    identity: 'd', 
-                    generated: '', 
-                    collation: null, 
-                    sequence: SEQUENCE, 
-                },
-                {
-                    table: 'user', 
-                    name: 'v', 
-                    type: 'integer', 
-                    notNull: false, 
-                    expression: 'plus(id)', 
-                    identity: '', 
-                    generated: 's', 
-                    collation: null, 
-                    sequence: null, 
-                },
-                {
-                    table: 'user', 
-                    name: 'w', 
-                    type: 'integer', 
-                    notNull: false, 
-                    expression: '(id + 1)', 
-                    identity: '', 
-                    generated: 'v', 
-                    collation: null, 
-                    sequence: null, 
-                },
-                {
-                    table: 'legacy', 
-                    name: 'id', 
-                    type: 'integer', 
-                    notNull: true, 
-                    expression: null, 
-                    identity: '', 
-                    generated: '', 
-                    collation: null, 
-                    sequence: null, 
-                },
+                column('role', 'id', 'integer', {
+                    notNull: true,
+                    identity: 'a',
+                    sequence: IDENTITY,
+                }),
+                column('role', 'name', 'character varying(20)', { notNull: true, collation: 'pg_catalog."C"' }),
+                column('user', 'id', 'integer', {
+                    notNull: true,
+                    notNullOptions: 'NOT VALID NO INHERIT',
+                    expression: 'nextval(\'user_id_seq\'::regclass)',
+                }),
+                column('user', 'n', 'bigint', { identity: 'd', sequence: SEQUENCE }),
+                column('user', 'v', 'integer', { expression: 'plus(id)', generated: 's' }),
+                column('user', 'w', 'integer', { expression: '(id + 1)', generated: 'v' }),
+                column('log_2026', 'at', 'date', { notNull: true, local: false }),
+                column('legacy', 'id', 'integer'),
+                column('legacy_2026_h1', 'id', 'integer', { local: false }),
             ],
             constraints: [
-                {
-                    table: 'role', 
-                    name: 'role_pkey', 
-                    definition: 'PRIMARY KEY (id)', 
-                },
-                {
-                    table: 'user', 
-                    name: 'user_role_id_fkey', 
-                    definition: 'FOREIGN KEY (role_id) REFERENCES legacy(id) ON DELETE CASCADE', 
-                },
-                {
-                    table: 'legacy', 
-                    name: 'legacy_pkey', 
-                    definition: 'PRIMARY KEY (id)', 
-                },
+                named('role', 'role_pkey', 'PRIMARY KEY (id)'),
+                named('user', 'user_role_id_fkey', 'FOREIGN KEY (role_id) REFERENCES legacy(id) ON DELETE CASCADE'),
+                named('legacy', 'legacy_pkey', 'PRIMARY KEY (id)'),
+                named('legacy_2026', 'legacy_2026_pkey', 'PRIMARY KEY (id)'),
             ],
             indexes: [
-                {
-                    table: 'user', 
-                    name: 'user_s', 
-                    definition: 'CREATE INDEX user_s ON app."user" USING btree (lower((s)::text)) WHERE (s = \'b\'::status)', 
-                },
-                {
-                    table: 'legacy', 
-                    name: 'legacy_n', 
-                    definition: 'CREATE INDEX legacy_n ON app.legacy USING btree (n)', 
-                },
+                named('user', 'user_s', 'CREATE INDEX user_s ON app."user" USING btree (lower((s)::text)) WHERE (s = \'b\'::status)'),
+                named('legacy', 'legacy_n', 'CREATE INDEX legacy_n ON app.legacy USING btree (n)'),
             ],
             triggers: [
-                {
-                    table: 'user', 
-                    name: 'user_touch', 
-                    definition: 'CREATE TRIGGER user_touch BEFORE UPDATE ON "user" FOR EACH ROW EXECUTE FUNCTION touch()', 
-                    enabled: 'O', 
-                },
-                {
-                    table: 'user', 
-                    name: 'user_audit', 
-                    definition: 'CREATE TRIGGER user_audit AFTER INSERT ON "user" FOR EACH ROW EXECUTE FUNCTION touch()', 
-                    enabled: 'D', 
-                },
-                {
-                    table: 'legacy', 
-                    name: 'legacy_bump', 
-                    definition: 'CREATE TRIGGER legacy_bump BEFORE INSERT ON legacy FOR EACH ROW EXECUTE FUNCTION touch()', 
-                    enabled: 'O', 
-                },
+                named('user', 'user_touch', 'CREATE TRIGGER user_touch BEFORE UPDATE ON "user" FOR EACH ROW EXECUTE FUNCTION touch()', 'O'),
+                named('user', 'user_audit', 'CREATE TRIGGER user_audit AFTER INSERT ON "user" FOR EACH ROW EXECUTE FUNCTION touch()', 'D'),
+                named('legacy', 'legacy_bump', 'CREATE TRIGGER legacy_bump BEFORE INSERT ON legacy FOR EACH ROW EXECUTE FUNCTION touch()', 'O'),
             ],
-            routines: [
-                {
-                    name: 'plus(x integer)',
-                    definition: 'CREATE OR REPLACE FUNCTION app.plus(x integer)\n RETURNS integer\n LANGUAGE sql\n IMMUTABLE\nAS $function$ SELECT x + 1 $function$\n',
-                },
+            rules: [
+                named('role', 'role_insert', 'CREATE RULE role_insert AS\n    ON INSERT TO role DO INSTEAD NOTHING;', 'A'),
+                named('legacy', 'legacy_insert', 'CREATE RULE legacy_insert AS\n    ON INSERT TO legacy DO INSTEAD NOTHING;', 'O'),
             ],
+            policies: [
+                named('role', 'role_read', 'AS PERMISSIVE FOR SELECT TO PUBLIC USING ((id > 0))'),
+                named('legacy', 'legacy_read', 'AS PERMISSIVE FOR ALL TO PUBLIC USING (true)'),
+            ],
+            routines: [named(null, 'plus(x integer)', plus)],
             sequences: [
                 {
-                    name: 'counter', 
-                    options: SEQUENCE.replace('INCREMENT BY 1', 'INCREMENT BY 5'), 
-                    owner: null, 
-                    ownerTable: null, 
+                    name: 'counter',
+                    definition: `UNLOGGED ${SEQUENCE}`,
+                    owner: null,
                 },
                 {
-                    name: 'user_id_seq', 
-                    options: IDENTITY, 
-                    owner: '"user".id', 
-                    ownerTable: 'user', 
+                    name: 'user_id_seq',
+                    definition: `${IDENTITY} OWNED BY "user".id`,
+                    owner: 'user',
                 },
                 {
-                    name: 'legacy_id_seq', 
-                    options: IDENTITY, 
-                    owner: 'legacy.id', 
-                    ownerTable: 'legacy', 
+                    name: 'legacy_id_seq',
+                    definition: `${IDENTITY} OWNED BY legacy.id`,
+                    owner: 'legacy',
                 },
             ],
             types: [
-                {
-                    name: 'status', 
-                    type: 'e', 
-                    labels: '\'a\', \'b\'', 
-                    base: null, 
-                    notNull: false, 
-                    default: null, 
-                    checks: null, 
-                    attributes: null, 
-                    subtype: null, 
-                },
-                {
-                    name: 'positive',
+                type('status', { type: 'e', labels: '\'a\', \'b\'' }),
+                type('positive', {
                     type: 'd',
-                    labels: null,
-                    base: 'integer',
+                    base: 'text',
+                    collation: 'pg_catalog."C"',
                     notNull: true,
-                    default: '1',
-                    checks: 'CONSTRAINT positive_check CHECK ((VALUE > 0))',
-                    attributes: null,
-                    subtype: null,
-                },
-                {
-                    name: 'pair', 
-                    type: 'c', 
-                    labels: null, 
-                    base: null, 
-                    notNull: false, 
-                    default: null, 
-                    checks: null, 
-                    attributes: 'x integer, y text', 
-                    subtype: null, 
-                },
-                {
-                    name: 'span', 
-                    type: 'r', 
-                    labels: null, 
-                    base: null, 
-                    notNull: false, 
-                    default: null, 
-                    checks: null, 
-                    attributes: null, 
-                    subtype: 'integer', 
-                },
+                    default: '\'x\'::text',
+                    checks: 'CONSTRAINT positive_check CHECK ((VALUE <> \'\'::text))',
+                }),
+                type('pair', { type: 'c', attributes: 'x integer, y text COLLATE pg_catalog."C"' }),
+                type('span', { type: 'r', range: 'SUBTYPE = integer, SUBTYPE_OPCLASS = pg_catalog.int4_ops' }),
             ],
-            extensions: [{ name: 'citext' }],
+            collations: [named(null, 'nocase', '{"collprovider": "i", "collisdeterministic": false}')],
+            extensions: [named(null, 'citext', '')],
             comments: [
-                {
-                    table: 'role', 
-                    name: 'table', 
-                    definition: 'roles', 
-                },
-                {
-                    table: 'role', 
-                    name: 'column.name', 
-                    definition: 'the name', 
-                },
-                {
-                    table: null, 
-                    name: 'routine.plus(x integer)', 
-                    definition: 'adds one', 
-                },
-                {
-                    table: 'legacy', 
-                    name: 'table', 
-                    definition: 'old', 
-                },
+                named('role', 'table', 'roles'),
+                named('role', 'column.name', 'the name'),
+                named(null, 'routine.plus(x integer)', 'adds one'),
+                named('legacy', 'table', 'old'),
+                // a serial sequence's comment belongs to its owner
+                named('legacy', 'sequence.legacy_id_seq', 'ids'),
+                named('legacy_2026', 'table', 'this year'),
             ],
         });
 
         expect(objects).toEqual([
-            {
-                kind: 'table', 
-                table: null, 
-                name: 'role', 
-                definition: '', 
-            },
-            {
-                kind: 'table', 
-                table: null, 
-                name: 'log', 
-                definition: 'PARTITION BY RANGE (at)', 
-            },
-            {
-                kind: 'table', 
-                table: null, 
-                name: 'log_2026', 
-                definition: 'PARTITION OF log FOR VALUES FROM (\'2026-01-01\') TO (\'2027-01-01\')', 
-            },
-            {
-                kind: 'table', 
-                table: null, 
-                name: 'scratch', 
-                definition: 'UNLOGGED WITH (fillfactor=70) INHERITS (role)', 
-            },
-            {
-                kind: 'view', 
-                table: null, 
-                name: 'names', 
-                definition: 'VIEW WITH (security_barrier=true) AS SELECT name\n   FROM role;', 
-            },
-            {
-                kind: 'view', 
-                table: null, 
-                name: 'counts', 
-                definition: 'MATERIALIZED VIEW AS SELECT count(*) AS c\n   FROM "user";', 
-            },
-            {
-                kind: 'column', 
-                table: 'role', 
-                name: 'id', 
-                definition: `integer NOT NULL GENERATED ALWAYS AS IDENTITY (${IDENTITY})`, 
-            },
-            {
-                kind: 'column', 
-                table: 'role', 
-                name: 'name', 
-                definition: 'character varying(20) NOT NULL COLLATE pg_catalog."C"', 
-            },
-            {
-                kind: 'column', 
-                table: 'user', 
-                name: 'id', 
-                definition: 'integer NOT NULL DEFAULT nextval(\'user_id_seq\'::regclass)', 
-            },
-            {
-                kind: 'column', 
-                table: 'user', 
-                name: 'n', 
-                definition: `bigint GENERATED BY DEFAULT AS IDENTITY (${SEQUENCE})`, 
-            },
-            {
-                kind: 'column', 
-                table: 'user', 
-                name: 'v', 
-                definition: 'integer GENERATED ALWAYS AS (plus(id)) STORED', 
-            },
-            {
-                kind: 'column', 
-                table: 'user', 
-                name: 'w', 
-                definition: 'integer GENERATED ALWAYS AS ((id + 1)) VIRTUAL', 
-            },
-            {
-                kind: 'constraint', 
-                table: 'role', 
-                name: 'role_pkey', 
-                definition: 'PRIMARY KEY (id)', 
-            },
+            object('table', null, 'role', 'ROW LEVEL SECURITY FORCE ROW LEVEL SECURITY'),
+            object('table', null, 'log', 'PARTITION BY RANGE (at) REPLICA IDENTITY FULL'),
+            object('table', null, 'log_2026', 'PARTITION OF log FOR VALUES FROM (\'2026-01-01\') TO (\'2027-01-01\')'),
+            object('table', null, 'scratch', 'UNLOGGED INHERITS (role) USING heap2 WITH (fillfactor=70) REPLICA IDENTITY USING INDEX scratch_key CLUSTER ON scratch_key'),
+            object('table', null, 'typed', 'OF pair REPLICA IDENTITY NOTHING'),
+            object('view', null, 'names', 'VIEW WITH (security_barrier=true) AS SELECT name\n   FROM role;'),
+            object('view', null, 'counts', 'MATERIALIZED VIEW AS SELECT count(*) AS c\n   FROM "user"; WITH NO DATA CLUSTER ON counts_c'),
+            object('column', 'role', 'id', `integer NOT NULL GENERATED ALWAYS AS IDENTITY (${IDENTITY})`),
+            object('column', 'role', 'name', 'character varying(20) NOT NULL COLLATE pg_catalog."C"'),
+            object('column', 'user', 'id', 'integer NOT NULL NOT VALID NO INHERIT DEFAULT nextval(\'user_id_seq\'::regclass)'),
+            object('column', 'user', 'n', `bigint GENERATED BY DEFAULT AS IDENTITY (${SEQUENCE})`),
+            object('column', 'user', 'v', 'integer GENERATED ALWAYS AS (plus(id)) STORED'),
+            object('column', 'user', 'w', 'integer GENERATED ALWAYS AS ((id + 1)) VIRTUAL'),
+            object('column', 'log_2026', 'at', 'date NOT NULL INHERITED'),
+            object('constraint', 'role', 'role_pkey', 'PRIMARY KEY (id)'),
             // a foreign key to an excluded table stays with its own table
-            {
-                kind: 'constraint', 
-                table: 'user', 
-                name: 'user_role_id_fkey', 
-                definition: 'FOREIGN KEY (role_id) REFERENCES legacy(id) ON DELETE CASCADE', 
-            },
-            {
-                kind: 'index', 
-                table: 'user', 
-                name: 'user_s', 
-                definition: 'CREATE INDEX user_s ON app."user" USING btree (lower((s)::text)) WHERE (s = \'b\'::status)', 
-            },
-            {
-                kind: 'trigger', 
-                table: 'user', 
-                name: 'user_touch', 
-                definition: 'CREATE TRIGGER user_touch BEFORE UPDATE ON "user" FOR EACH ROW EXECUTE FUNCTION touch()', 
-            },
-            {
-                kind: 'trigger', 
-                table: 'user', 
-                name: 'user_audit', 
-                definition: 'CREATE TRIGGER user_audit AFTER INSERT ON "user" FOR EACH ROW EXECUTE FUNCTION touch() DISABLE', 
-            },
-            {
-                kind: 'routine',
-                table: null,
-                name: 'plus(x integer)',
-                definition: 'CREATE OR REPLACE FUNCTION app.plus(x integer)\n RETURNS integer\n LANGUAGE sql\n IMMUTABLE\nAS $function$ SELECT x + 1 $function$\n',
-            },
-            {
-                kind: 'sequence', 
-                table: null, 
-                name: 'counter', 
-                definition: SEQUENCE.replace('INCREMENT BY 1', 'INCREMENT BY 5'), 
-            },
-            {
-                kind: 'sequence', 
-                table: null, 
-                name: 'user_id_seq', 
-                definition: `${IDENTITY} OWNED BY "user".id`, 
-            },
-            {
-                kind: 'type', 
-                table: null, 
-                name: 'status', 
-                definition: 'ENUM (\'a\', \'b\')', 
-            },
-            {
-                kind: 'type', 
-                table: null, 
-                name: 'positive', 
-                definition: 'DOMAIN integer DEFAULT 1 NOT NULL CONSTRAINT positive_check CHECK ((VALUE > 0))', 
-            },
-            {
-                kind: 'type', 
-                table: null, 
-                name: 'pair', 
-                definition: 'COMPOSITE (x integer, y text)', 
-            },
-            {
-                kind: 'type', 
-                table: null, 
-                name: 'span', 
-                definition: 'RANGE (SUBTYPE = integer)', 
-            },
-            {
-                kind: 'extension', 
-                table: null, 
-                name: 'citext', 
-                definition: '', 
-            },
-            {
-                kind: 'comment', 
-                table: 'role', 
-                name: 'table', 
-                definition: 'roles', 
-            },
-            {
-                kind: 'comment', 
-                table: 'role', 
-                name: 'column.name', 
-                definition: 'the name', 
-            },
-            {
-                kind: 'comment', 
-                table: null, 
-                name: 'routine.plus(x integer)', 
-                definition: 'adds one', 
-            },
+            object('constraint', 'user', 'user_role_id_fkey', 'FOREIGN KEY (role_id) REFERENCES legacy(id) ON DELETE CASCADE'),
+            object('index', 'user', 'user_s', 'CREATE INDEX user_s ON app."user" USING btree (lower((s)::text)) WHERE (s = \'b\'::status)'),
+            object('trigger', 'user', 'user_touch', 'CREATE TRIGGER user_touch BEFORE UPDATE ON "user" FOR EACH ROW EXECUTE FUNCTION touch()'),
+            object('trigger', 'user', 'user_audit', 'CREATE TRIGGER user_audit AFTER INSERT ON "user" FOR EACH ROW EXECUTE FUNCTION touch() DISABLE'),
+            object('rule', 'role', 'role_insert', 'CREATE RULE role_insert AS\n    ON INSERT TO role DO INSTEAD NOTHING; ENABLE ALWAYS'),
+            object('policy', 'role', 'role_read', 'AS PERMISSIVE FOR SELECT TO PUBLIC USING ((id > 0))'),
+            object('routine', null, 'plus(x integer)', plus),
+            object('sequence', null, 'counter', `UNLOGGED ${SEQUENCE}`),
+            object('sequence', null, 'user_id_seq', `${IDENTITY} OWNED BY "user".id`),
+            object('type', null, 'status', 'ENUM (\'a\', \'b\')'),
+            object('type', null, 'positive', 'DOMAIN text COLLATE pg_catalog."C" DEFAULT \'x\'::text NOT NULL CONSTRAINT positive_check CHECK ((VALUE <> \'\'::text))'),
+            object('type', null, 'pair', 'COMPOSITE (x integer, y text COLLATE pg_catalog."C")'),
+            object('type', null, 'span', 'RANGE (SUBTYPE = integer, SUBTYPE_OPCLASS = pg_catalog.int4_ops)'),
+            object('collation', null, 'nocase', '{"collprovider": "i", "collisdeterministic": false}'),
+            object('extension', null, 'citext', ''),
+            object('comment', 'role', 'table', 'roles'),
+            object('comment', 'role', 'column.name', 'the name'),
+            object('comment', null, 'routine.plus(x integer)', 'adds one'),
         ]);
+    });
+
+    it('refuses a schema holding an object of a kind it does not read', async () => {
+        const reading = read({ unread: [{ kind: 'operator class', name: 'c' }, { kind: 'operator family', name: 'c' }] });
+
+        await expect(reading).rejects.toThrow(SchemaSnapshotError);
+        await expect(reading).rejects.toThrow('operator class c, operator family c');
     });
 
     it('refuses a server older than postgres 12', async () => {
@@ -546,18 +338,6 @@ describe('database/schema/snapshot/postgres', () => {
     });
 
     it('refuses a generated column kind it does not know', async () => {
-        await expect(read({
-            columns: [{
-                table: 't', 
-                name: 'a', 
-                type: 'integer', 
-                notNull: false, 
-                expression: '1', 
-                identity: '', 
-                generated: 'x', 
-                collation: null, 
-                sequence: null, 
-            }], 
-        })).rejects.toThrow(SchemaSnapshotError);
+        await expect(read({ columns: [column('t', 'a', 'integer', { expression: '1', generated: 'x' })] })).rejects.toThrow(SchemaSnapshotError);
     });
 });

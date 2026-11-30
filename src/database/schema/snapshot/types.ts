@@ -12,9 +12,12 @@ export type SchemaSnapshotObjectKind = 'table' |
     'comment' |
     'view' |
     'trigger' |
+    'rule' |
+    'policy' |
     'routine' |
     'sequence' |
     'type' |
+    'collation' |
     'extension';
 
 /**
@@ -25,9 +28,9 @@ export type SchemaSnapshotObjectKind = 'table' |
 export type SchemaSnapshotObject = {
     kind: SchemaSnapshotObjectKind,
     /**
-     * The table the object belongs to (column, index, constraint, trigger, the comment of a
-     * table or column), null for one which belongs to no table (a table itself, view, routine,
-     * sequence, type, extension).
+     * The table the object belongs to (column, index, constraint, trigger, rule, policy, the
+     * comment of a table or column), null for one which belongs to no table (a table itself,
+     * view, routine, sequence, type, collation, extension).
      */
     table: string | null,
     /**
@@ -44,8 +47,8 @@ export type SchemaSnapshotObject = {
 
 /**
  * A normalized, read-only description of a database schema: one object per table, column,
- * index, constraint, comment, view, trigger, routine, sequence, type and extension, sorted by
- * kind, then table, then name.
+ * index, constraint, comment, view, trigger, rule, policy, routine, sequence, type, collation
+ * and extension, sorted by kind, then table, then name.
  *
  * @experimental The schema snapshot API may change in a minor release.
  */

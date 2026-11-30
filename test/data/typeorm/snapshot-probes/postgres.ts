@@ -41,6 +41,9 @@ function differ(name: string, a: string[], b: string[]): SnapshotProbe {
 
 const PARENT = 'CREATE TABLE p (id int PRIMARY KEY, k int, CONSTRAINT p_id_k UNIQUE (id, k))';
 const OTHER = 'CREATE TABLE q (id int PRIMARY KEY)';
+const T = 'CREATE TABLE t (a int)';
+const ACCESS_METHOD = 'DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_am WHERE amname = \'snapshot_heap\') THEN ' +
+    'CREATE ACCESS METHOD snapshot_heap TYPE TABLE HANDLER heap_tableam_handler; END IF; END $$';
 const BUMP = 'CREATE FUNCTION bump() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$';
 const ODD = [
     'CREATE TABLE "My ""T"" x" ("Col 1" int CONSTRAINT "Chk ""1""" CHECK ("Col 1" > 0), "b.c" text)',
@@ -177,4 +180,119 @@ export const POSTGRES_PROBES: SnapshotProbe[] = [
         ['CREATE TABLE t (a int) PARTITION BY RANGE (a)'],
         ['CREATE TABLE t (a int) PARTITION BY LIST (a)'],
     ),
+    differ('row level security', ['CREATE TABLE t (a int)', 'ALTER TABLE t ENABLE ROW LEVEL SECURITY'], ['CREATE TABLE t (a int)']),
+    differ(
+        'forced row level security',
+        ['CREATE TABLE t (a int)', 'ALTER TABLE t ENABLE ROW LEVEL SECURITY', 'ALTER TABLE t FORCE ROW LEVEL SECURITY'],
+        ['CREATE TABLE t (a int)', 'ALTER TABLE t ENABLE ROW LEVEL SECURITY'],
+    ),
+    differ('policy USING', [T, 'CREATE POLICY p ON t USING (a > 0)'], [T, 'CREATE POLICY p ON t USING (a > 1)']),
+    differ('policy WITH CHECK', [T, 'CREATE POLICY p ON t WITH CHECK (a > 0)'], [T, 'CREATE POLICY p ON t WITH CHECK (a > 1)']),
+    differ('policy command', [T, 'CREATE POLICY p ON t FOR SELECT USING (true)'], [T, 'CREATE POLICY p ON t USING (true)']),
+    differ('policy restrictive', [T, 'CREATE POLICY p ON t AS RESTRICTIVE USING (true)'], [T, 'CREATE POLICY p ON t USING (true)']),
+    differ('policy roles', [T, 'CREATE POLICY p ON t TO CURRENT_USER USING (true)'], [T, 'CREATE POLICY p ON t USING (true)']),
+    differ(
+        'rule action',
+        [T, 'CREATE RULE r AS ON INSERT TO t DO INSTEAD NOTHING'],
+        [T, 'CREATE RULE r AS ON INSERT TO t DO ALSO NOTHING'],
+    ),
+    differ(
+        'table access method',
+        [ACCESS_METHOD, 'CREATE TABLE t (a int) USING snapshot_heap'],
+        [ACCESS_METHOD, 'CREATE TABLE t (a int) USING heap'],
+    ),
+    // the stale typdefault text reads `f()` on both sides, while a calls h()
+    differ(
+        'domain default after a function rename',
+        [
+            'CREATE FUNCTION f() RETURNS int LANGUAGE sql AS $$ SELECT 1 $$',
+            'CREATE FUNCTION g() RETURNS int LANGUAGE sql AS $$ SELECT 2 $$',
+            'CREATE DOMAIN d AS int DEFAULT f()',
+            'ALTER FUNCTION f() RENAME TO h',
+            'ALTER FUNCTION g() RENAME TO f',
+        ],
+        [
+            'CREATE FUNCTION h() RETURNS int LANGUAGE sql AS $$ SELECT 1 $$',
+            'CREATE FUNCTION f() RETURNS int LANGUAGE sql AS $$ SELECT 2 $$',
+            'CREATE DOMAIN d AS int DEFAULT f()',
+        ],
+    ),
+    differ('NOT NULL NOT VALID', [T, 'ALTER TABLE t ADD CONSTRAINT t_a_not_null NOT NULL a NOT VALID'], ['CREATE TABLE t (a int NOT NULL)']),
+    differ('NOT NULL NO INHERIT', ['CREATE TABLE t (a int NOT NULL NO INHERIT)'], ['CREATE TABLE t (a int NOT NULL)']),
+    differ('domain collation', ['CREATE DOMAIN d AS text COLLATE "C"'], ['CREATE DOMAIN d AS text']),
+    differ('composite attribute collation', ['CREATE TYPE c AS (x text COLLATE "C")'], ['CREATE TYPE c AS (x text)']),
+    differ('range collation', ['CREATE TYPE r AS RANGE (SUBTYPE = text, COLLATION = "C")'], ['CREATE TYPE r AS RANGE (SUBTYPE = text)']),
+    differ('collation locale', ['CREATE COLLATION c (provider = libc, locale = \'C\')'], ['CREATE COLLATION c (provider = libc, locale = \'POSIX\')']),
+    differ(
+        'collation deterministic',
+        ['CREATE COLLATION c (provider = icu, locale = \'und\', deterministic = false)'],
+        ['CREATE COLLATION c (provider = icu, locale = \'und\')'],
+    ),
+    differ('missing collation', ['CREATE COLLATION c (provider = libc, locale = \'C\')'], []),
+    differ('typed table', ['CREATE TYPE ty AS (a int)', 'CREATE TABLE t OF ty'], ['CREATE TYPE ty AS (a int)', 'CREATE TABLE t (a int)']),
+    differ('unlogged sequence', ['CREATE UNLOGGED SEQUENCE s'], ['CREATE SEQUENCE s']),
+    differ(
+        'materialized view WITH NO DATA',
+        ['CREATE MATERIALIZED VIEW v AS SELECT 1 AS a WITH NO DATA'],
+        ['CREATE MATERIALIZED VIEW v AS SELECT 1 AS a'],
+    ),
+    differ(
+        'inherited column also defined locally',
+        ['CREATE TABLE p (a int)', 'CREATE TABLE c (a int) INHERITS (p)'],
+        ['CREATE TABLE p (a int)', 'CREATE TABLE c () INHERITS (p)'],
+    ),
+    differ('replica identity', [T, 'ALTER TABLE t REPLICA IDENTITY FULL'], [T]),
+    differ('cluster on', [T, 'CREATE INDEX t_a ON t (a)', 'ALTER TABLE t CLUSTER ON t_a'], [T, 'CREATE INDEX t_a ON t (a)']),
+    differ(
+        'view column default',
+        [T, 'CREATE VIEW v AS SELECT a FROM t', 'ALTER VIEW v ALTER COLUMN a SET DEFAULT 1'],
+        [T, 'CREATE VIEW v AS SELECT a FROM t'],
+    ),
+    differ(
+        'range opclass',
+        ['CREATE TYPE r AS RANGE (SUBTYPE = text, SUBTYPE_OPCLASS = text_pattern_ops)'],
+        ['CREATE TYPE r AS RANGE (SUBTYPE = text)'],
+    ),
+    differ(
+        'range subdiff',
+        ['CREATE TYPE r AS RANGE (SUBTYPE = float8, SUBTYPE_DIFF = float8mi)'],
+        ['CREATE TYPE r AS RANGE (SUBTYPE = float8)'],
+    ),
+    // a comment is free text: the own schema in it is not a qualifier
+    differ(
+        'own schema inside a comment',
+        [T, 'COMMENT ON TABLE t IS \'see snapshot_probe.t\''],
+        [T, 'COMMENT ON TABLE t IS \'see t\''],
+    ),
+];
+
+/**
+ * Objects of a kind the postgres reader does not read: a snapshot of a schema holding one is
+ * refused. Run as superuser (the integration server's user).
+ */
+export const POSTGRES_UNREAD_OBJECTS: { name: string, statements: string[] }[] = [
+    { name: 'aggregate', statements: ['CREATE AGGREGATE agg (int) (SFUNC = int4pl, STYPE = int)'] },
+    { name: 'window function', statements: ['CREATE FUNCTION w() RETURNS bigint WINDOW LANGUAGE internal AS \'window_row_number\''] },
+    { name: 'operator', statements: ['CREATE OPERATOR === (LEFTARG = int, RIGHTARG = int, FUNCTION = int4eq)'] },
+    { name: 'operator family', statements: ['CREATE OPERATOR FAMILY f USING btree'] },
+    { name: 'operator class', statements: ['CREATE OPERATOR CLASS c FOR TYPE int4 USING hash AS OPERATOR 1 = , FUNCTION 1 hashint4(int4)'] },
+    { name: 'statistics object', statements: ['CREATE TABLE t (a int, b int)', 'CREATE STATISTICS s ON a, b FROM t'] },
+    {
+        name: 'foreign table',
+        statements: [
+            'DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_foreign_data_wrapper WHERE fdwname = \'snapshot_fdw\') THEN ' +
+            'CREATE FOREIGN DATA WRAPPER snapshot_fdw; END IF; END $$',
+            'CREATE SERVER IF NOT EXISTS snapshot_server FOREIGN DATA WRAPPER snapshot_fdw',
+            'CREATE FOREIGN TABLE f (a int) SERVER snapshot_server',
+        ],
+    },
+    { name: 'text search configuration', statements: ['CREATE TEXT SEARCH CONFIGURATION c (COPY = english)'] },
+    { name: 'text search dictionary', statements: ['CREATE TEXT SEARCH DICTIONARY d (TEMPLATE = simple)'] },
+    {
+        name: 'text search parser',
+        statements: ['CREATE TEXT SEARCH PARSER p (START = prsd_start, GETTOKEN = prsd_nexttoken, END = prsd_end, LEXTYPES = prsd_lextype)'],
+    },
+    { name: 'text search template', statements: ['CREATE TEXT SEARCH TEMPLATE t (LEXIZE = dsimple_lexize)'] },
+    { name: 'conversion', statements: ['CREATE CONVERSION c FOR \'LATIN1\' TO \'UTF8\' FROM iso8859_1_to_utf8'] },
+    { name: 'shell type', statements: ['CREATE TYPE shell'] },
 ];

@@ -7,7 +7,7 @@ export type PostgresStatement = {
 };
 
 export type PostgresStatements = Record<
-    'version' | 'relations' | 'columns' | 'constraints' | 'indexes' | 'triggers' |
-    'routines' | 'sequences' | 'types' | 'extensions' | 'comments',
+    'version' | 'unread' | 'relations' | 'columns' | 'constraints' | 'indexes' | 'triggers' | 'rules' |
+    'policies' | 'routines' | 'sequences' | 'types' | 'collations' | 'extensions' | 'comments',
     PostgresStatement
 >;
