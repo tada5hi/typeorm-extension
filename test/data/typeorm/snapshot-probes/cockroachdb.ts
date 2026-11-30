@@ -15,6 +15,7 @@ export function cockroachSchemaScript(qualifier = ''): string[] {
         `CREATE FUNCTION ${q}touch() RETURNS TRIGGER LANGUAGE PLpgSQL AS $$ BEGIN RETURN NEW; END $$`,
         `CREATE FUNCTION ${q}plus(x INT) RETURNS INT LANGUAGE SQL IMMUTABLE AS $$ SELECT x + 1 $$`,
         `CREATE TABLE ${q}role (id INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, name VARCHAR(20) NOT NULL UNIQUE)`,
+        `CREATE UNIQUE INDEX role_lower ON ${q}role (lower(name))`,
         `CREATE TABLE ${q}"user" (id INT PRIMARY KEY DEFAULT unique_rowid(), role_id INT REFERENCES ${q}role (id) ON DELETE CASCADE, ` +
         `s ${q}status DEFAULT 'a', v INT AS (id + 1) STORED, hid INT NOT VISIBLE, up INT ON UPDATE 1, ` +
         `n INT DEFAULT nextval('${q}counter'), CHECK (id > 0), INDEX user_s (role_id) STORING (s) WHERE s = 'b', ` +
@@ -45,6 +46,7 @@ function differ(name: string, a: string[], b: string[]): SnapshotProbe {
 const PARENT = 'CREATE TABLE p (id INT PRIMARY KEY, k INT, CONSTRAINT p_id_k UNIQUE (id, k))';
 const OTHER = 'CREATE TABLE q (id INT PRIMARY KEY)';
 const T = 'CREATE TABLE t (a INT)';
+const AB = 'CREATE TABLE t (a INT, b INT)';
 const BUMP = 'CREATE FUNCTION bump() RETURNS TRIGGER LANGUAGE PLpgSQL AS $$ BEGIN RETURN NEW; END $$';
 const ODD = [
     'CREATE TABLE "My ""T"" x" ("Col 1" INT CONSTRAINT "Chk ""1""" CHECK ("Col 1" > 0), "b.c" STRING, index INT, "family" INT)',
@@ -95,6 +97,9 @@ export const COCKROACHDB_PROBES: SnapshotProbe[] = [
     differ('column default', ['CREATE TABLE t (a INT DEFAULT 1)'], ['CREATE TABLE t (a INT DEFAULT 2)']),
     differ('NOT VISIBLE column compared', ['CREATE TABLE t (a INT NOT VISIBLE)'], [T]),
     differ('ON UPDATE expression', ['CREATE TABLE t (a INT ON UPDATE 1)'], ['CREATE TABLE t (a INT ON UPDATE 2)']),
+    differ('ON UPDATE literal holding ON UPDATE', ['CREATE TABLE t (a STRING ON UPDATE \'x ON UPDATE y\')'], ['CREATE TABLE t (a STRING ON UPDATE \'z ON UPDATE y\')']),
+    differ('ON UPDATE after a DEFAULT literal', ['CREATE TABLE t (a STRING DEFAULT \'d\' ON UPDATE \'u1\')'], ['CREATE TABLE t (a STRING DEFAULT \'d\' ON UPDATE \'u2\')']),
+    differ('ON UPDATE literal over two lines', ['CREATE TABLE t (a STRING ON UPDATE e\'x\\ny\')'], ['CREATE TABLE t (a STRING ON UPDATE e\'x\\nz\')']),
     differ(
         'identity ALWAYS vs BY DEFAULT',
         ['CREATE TABLE t (a INT GENERATED ALWAYS AS IDENTITY)'],
@@ -137,6 +142,11 @@ export const COCKROACHDB_PROBES: SnapshotProbe[] = [
         [PARENT, 'CREATE TABLE t (r INT CONSTRAINT t_r REFERENCES p (id))'],
     ),
     differ(
+        'foreign key ON UPDATE',
+        [PARENT, 'CREATE TABLE t (r INT CONSTRAINT t_r REFERENCES p (id) ON UPDATE CASCADE)'],
+        [PARENT, 'CREATE TABLE t (r INT CONSTRAINT t_r REFERENCES p (id))'],
+    ),
+    differ(
         'foreign key MATCH FULL',
         [PARENT, 'CREATE TABLE t (r INT, s INT, CONSTRAINT t_r FOREIGN KEY (r, s) REFERENCES p (id, k) MATCH FULL)'],
         [PARENT, 'CREATE TABLE t (r INT, s INT, CONSTRAINT t_r FOREIGN KEY (r, s) REFERENCES p (id, k))'],
@@ -174,6 +184,12 @@ export const COCKROACHDB_PROBES: SnapshotProbe[] = [
         ['CREATE TABLE t (a JSONB)', 'CREATE INDEX t_a ON t ((a->>\'k\'))'],
     ),
     differ('unique index', [T, 'CREATE UNIQUE INDEX t_a ON t (a)'], [T, 'CREATE INDEX t_a ON t (a)']),
+    differ('unique index STORING', [AB, 'CREATE UNIQUE INDEX t_a ON t (a) STORING (b)'], [AB, 'CREATE UNIQUE INDEX t_a ON t (a)']),
+    differ('unique index direction', [AB, 'CREATE UNIQUE INDEX t_a ON t (a, b DESC)'], [AB, 'CREATE UNIQUE INDEX t_a ON t (a, b)']),
+    differ('unique index NOT VISIBLE', [T, 'CREATE UNIQUE INDEX t_a ON t (a) NOT VISIBLE'], [T, 'CREATE UNIQUE INDEX t_a ON t (a)']),
+    differ('unique index hash-sharded', [T, 'CREATE UNIQUE INDEX t_a ON t (a) USING HASH'], [T, 'CREATE UNIQUE INDEX t_a ON t (a)']),
+    differ('unique index predicate', [T, 'CREATE UNIQUE INDEX t_a ON t (a) WHERE a > 1'], [T, 'CREATE UNIQUE INDEX t_a ON t (a) WHERE a > 2']),
+    differ('hash-sharded primary key', ['CREATE TABLE t (a INT PRIMARY KEY USING HASH)'], ['CREATE TABLE t (a INT PRIMARY KEY)']),
     differ(
         'column families',
         ['CREATE TABLE t (a INT PRIMARY KEY, b INT, FAMILY f1 (a), FAMILY f2 (b))'],

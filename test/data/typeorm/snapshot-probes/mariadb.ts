@@ -11,6 +11,7 @@ function differ(name: string, a: string[], b: string[]): SnapshotProbe {
 }
 
 const T = 'CREATE TABLE t (a INT)';
+const VERSIONED = 'CREATE TABLE t (id INT PRIMARY KEY, a INT) WITH SYSTEM VERSIONING';
 
 export const MARIADB_PROBES: SnapshotProbe[] = [
     ...MYSQL_COMMON_PROBES,
@@ -22,7 +23,15 @@ export const MARIADB_PROBES: SnapshotProbe[] = [
         equal: true,
     },
     differ('index ignored', [T, 'CREATE INDEX t_a ON t (a) IGNORED'], [T, 'CREATE INDEX t_a ON t (a)']),
+    {
+        name: 'system versioned table built twice',
+        a: [VERSIONED],
+        b: [VERSIONED],
+        equal: true,
+    },
     differ('system versioning', ['CREATE TABLE t (a INT) WITH SYSTEM VERSIONING'], [T]),
+    differ('missing system versioned table', ['CREATE TABLE x (id INT PRIMARY KEY)', VERSIONED], ['CREATE TABLE x (id INT PRIMARY KEY)']),
+    differ('system versioned column type', [VERSIONED], [VERSIONED.replace('a INT', 'a TEXT')]),
     differ(
         'application-time period',
         ['CREATE TABLE t (s DATE, e DATE, PERIOD FOR app (s, e))'],

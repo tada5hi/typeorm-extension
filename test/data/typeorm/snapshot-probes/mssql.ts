@@ -22,10 +22,11 @@ export function mssqlSchemaScript(schema = 'dbo'): string[] {
     return [
         `CREATE TYPE ${q}code FROM nvarchar(10) NOT NULL`,
         `CREATE SEQUENCE ${q}counter AS bigint START WITH 10 INCREMENT BY 5`,
+        `CREATE FUNCTION ${q}plus(@x int) RETURNS int WITH SCHEMABINDING AS BEGIN RETURN @x + 1 END`,
         `CREATE TABLE ${q}role (id int IDENTITY(1, 1) CONSTRAINT role_pk PRIMARY KEY, name nvarchar(20) NOT NULL UNIQUE, code ${q}code)`,
         `CREATE TABLE ${q}[user] (id int NOT NULL PRIMARY KEY NONCLUSTERED, role_id int REFERENCES ${q}role (id) ON DELETE CASCADE, ` +
         `name varchar(20) COLLATE Latin1_General_BIN DEFAULT 'x', n bigint CONSTRAINT user_n DEFAULT (NEXT VALUE FOR ${q}counter), ` +
-        'v AS (id + 1) PERSISTED, g uniqueidentifier ROWGUIDCOL DEFAULT NEWID(), CHECK (id > 0), CONSTRAINT user_name_check CHECK (name <> \'\'))',
+        `v AS (id + 1) PERSISTED, w AS (${q}plus(id)), g uniqueidentifier ROWGUIDCOL DEFAULT NEWID(), CHECK (id > 0), CONSTRAINT user_name_check CHECK (name <> ''))`,
         `CREATE INDEX user_name ON ${q}[user] (name DESC, n) INCLUDE (role_id) WHERE name IS NOT NULL`,
         `CREATE TABLE ${q}doc (id int PRIMARY KEY, s datetime2 GENERATED ALWAYS AS ROW START HIDDEN, ` +
         'e datetime2 GENERATED ALWAYS AS ROW END HIDDEN, PERIOD FOR SYSTEM_TIME (s, e)) ' +
@@ -33,7 +34,6 @@ export function mssqlSchemaScript(schema = 'dbo'): string[] {
         `CREATE VIEW ${q}names AS SELECT name FROM ${q}role WHERE id > 1 AND name <> N'it''s  x'`,
         `CREATE TRIGGER ${q}user_touch ON ${q}[user] AFTER INSERT AS SET NOCOUNT ON`,
         `CREATE PROCEDURE ${q}clear AS DELETE FROM ${q}[user] WHERE id > 0`,
-        `CREATE FUNCTION ${q}plus(@x int) RETURNS int AS BEGIN RETURN @x + 1 END`,
         mssqlComment(schema, 'roles', ['TABLE', 'role']),
         mssqlComment(schema, 'the name', ['TABLE', 'role'], ['COLUMN', 'name']),
         mssqlComment(schema, 'adds one', ['FUNCTION', 'plus']),
@@ -63,6 +63,8 @@ const SYSTEM_NAMED = [
     'CREATE TABLE p (id int PRIMARY KEY, u int UNIQUE, d int DEFAULT 1 CHECK (d > 0), e int CHECK (e > 0), x int REFERENCES p (id))',
     'CREATE TABLE q (id int PRIMARY KEY, p_id int FOREIGN KEY REFERENCES p (id), CHECK (id > p_id))',
 ];
+const COLUMN_SET = 'CREATE TABLE t (id int PRIMARY KEY, a int SPARSE NULL, cs xml COLUMN_SET FOR ALL_SPARSE_COLUMNS)';
+const DBO_NAME = 'CREATE TABLE t ([a dbo.b] int, CONSTRAINT c CHECK ([a dbo.b] > 0))';
 const ODD = [
     'CREATE TABLE [a]]b] ([Col 1] int CONSTRAINT [Chk "1"] CHECK ([Col 1] > 0), [b.c] nvarchar(5), [ü ñ] int CONSTRAINT [d]]f] DEFAULT 1)',
     'CREATE INDEX [Idx.1] ON [a]]b] ([b.c]) INCLUDE ([ü ñ])',
@@ -98,6 +100,30 @@ export const MSSQL_PROBES: SnapshotProbe[] = [
     differ('odd names: a comment on another column', [...ODD.slice(0, 3), mssqlComment('dbo', 'odd', ['TABLE', 'a]b'], ['COLUMN', 'Col 1'])], ODD),
     differ('system-named check expression', ['CREATE TABLE t (a int CHECK (a > 0))'], ['CREATE TABLE t (a int CHECK (a > 1))']),
     differ('system-named default', ['CREATE TABLE t (a int DEFAULT 1)'], ['CREATE TABLE t (a int DEFAULT 2)']),
+    differ('system-named checks swapped between columns', ['CREATE TABLE t (a int CHECK (a > 0), b int CHECK (b > 1))'], [
+        'CREATE TABLE t (a int CHECK (a > 1), b int CHECK (b > 0))',
+    ]),
+    differ('system-named foreign key target column', ['CREATE TABLE p (id int PRIMARY KEY, k int UNIQUE)', 'CREATE TABLE t (a int REFERENCES p (id))'], [
+        'CREATE TABLE p (id int PRIMARY KEY, k int UNIQUE)',
+        'CREATE TABLE t (a int REFERENCES p (k))',
+    ]),
+    differ('unique constraint DESC', ['CREATE TABLE t (a int, b int, CONSTRAINT u UNIQUE (a, b DESC))'], ['CREATE TABLE t (a int, b int, CONSTRAINT u UNIQUE (a, b))']),
+    {
+        name: 'column set built twice',
+        a: [COLUMN_SET],
+        b: [COLUMN_SET],
+        equal: true,
+    },
+    {
+        name: 'a bracketed name holding the own schema',
+        a: [DBO_NAME],
+        b: [DBO_NAME],
+        equal: true,
+    },
+    // a literal is no qualifier, also when it names the own schema
+    differ('own schema inside a literal', ['CREATE TABLE t ([it\'s] varchar(20), CONSTRAINT c CHECK ([it\'s] <> \'dbo.x\'))'], [
+        'CREATE TABLE t ([it\'s] varchar(20), CONSTRAINT c CHECK ([it\'s] <> \'x\'))',
+    ]),
     column('column type', 'a int', 'a bigint'),
     column('column length', 'a nvarchar(10)', 'a nvarchar(20)'),
     column('column length max', 'a varchar(8000)', 'a varchar(max)'),
@@ -110,6 +136,8 @@ export const MSSQL_PROBES: SnapshotProbe[] = [
     column('identity increment', 'a int IDENTITY(1, 1)', 'a int IDENTITY(1, 2)'),
     column('computed expression', 'a AS (id + 1)', 'a AS (id + 2)'),
     column('computed PERSISTED', 'a AS (id + 1) PERSISTED', 'a AS (id + 1)'),
+    column('computed PERSISTED NOT NULL', 'a AS (id + 1) PERSISTED NOT NULL', 'a AS (id + 1) PERSISTED'),
+    column('identity vs none', 'a int IDENTITY(1, 1)', 'a int NOT NULL'),
     column('sparse', 'a int SPARSE NULL', 'a int NULL'),
     column('masked', 'a varchar(10) MASKED WITH (FUNCTION = \'default()\')', 'a varchar(10)'),
     column('mask function', 'a varchar(10) MASKED WITH (FUNCTION = \'default()\')', 'a varchar(10) MASKED WITH (FUNCTION = \'email()\')'),
@@ -136,6 +164,13 @@ export const MSSQL_PROBES: SnapshotProbe[] = [
     },
     differ('IGNORE_DUP_KEY', [T, 'CREATE UNIQUE INDEX i ON t (a) WITH (IGNORE_DUP_KEY = ON)'], [T, 'CREATE UNIQUE INDEX i ON t (a)']),
     differ('columnstore', [T, 'CREATE NONCLUSTERED COLUMNSTORE INDEX i ON t (a, b)'], [T, 'CREATE NONCLUSTERED COLUMNSTORE INDEX i ON t (a)']),
+    differ('columnstore vs rowstore', [T, 'CREATE NONCLUSTERED COLUMNSTORE INDEX i ON t (a, b)'], [T, 'CREATE NONCLUSTERED INDEX i ON t (a, b)']),
+    {
+        name: 'columnstore built twice',
+        a: [T, 'CREATE NONCLUSTERED COLUMNSTORE INDEX i ON t (b, a)'],
+        b: [T, 'CREATE NONCLUSTERED COLUMNSTORE INDEX i ON t (b, a)'],
+        equal: true,
+    },
     differ('columnstore order', [T, 'CREATE CLUSTERED COLUMNSTORE INDEX i ON t ORDER (a)'], [T, 'CREATE CLUSTERED COLUMNSTORE INDEX i ON t ORDER (b)']),
     differ('check expression', [T, 'ALTER TABLE t ADD CONSTRAINT c CHECK (a > 0)'], [T, 'ALTER TABLE t ADD CONSTRAINT c CHECK (a > 1)']),
     differ('check NOCHECK', [T, 'ALTER TABLE t WITH NOCHECK ADD CONSTRAINT c CHECK (a > 0)'], [T, 'ALTER TABLE t ADD CONSTRAINT c CHECK (a > 0)']),

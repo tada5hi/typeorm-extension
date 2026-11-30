@@ -97,6 +97,7 @@ export const POSTGRES_PROBES: SnapshotProbe[] = [
         ['CREATE TABLE t (a int, v int GENERATED ALWAYS AS (a + 1) VIRTUAL)'],
         ['CREATE TABLE t (a int, v int GENERATED ALWAYS AS (a + 1) STORED)'],
     ),
+    differ('generated vs plain column', ['CREATE TABLE t (a int, v int GENERATED ALWAYS AS (a + 1) STORED)'], ['CREATE TABLE t (a int, v int)']),
     differ('column collation', ['CREATE TABLE t (a text COLLATE "C")'], ['CREATE TABLE t (a text)']),
     differ(
         'comment',

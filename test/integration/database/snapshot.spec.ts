@@ -6,8 +6,22 @@ import {
     it,
 } from 'vitest';
 import type { SchemaSnapshot, SchemaSnapshotOptions } from '../../../src';
-import { SchemaSnapshotError, compareSchemaSnapshots, getSchemaSnapshot } from '../../../src';
+import {
+    SchemaSnapshotError,
+    assertSchemaSnapshotsEqual,
+    compareSchemaSnapshots,
+    getSchemaSnapshot,
+} from '../../../src';
 import type { IntegrationDriver } from '../../data/typeorm/integration';
+import { GadgetBaseline1710000000003 } from '../../data/typeorm/migration-baseline/snapshot/baseline';
+import { GadgetBaselineWithoutIndex1710000000003 } from '../../data/typeorm/migration-baseline/snapshot/baseline-without-index';
+import {
+    GADGET_CHAIN,
+    snapshotGadgetAdoption,
+    snapshotGadgetChain,
+    snapshotGadgetInstall,
+} from '../../data/typeorm/migration-baseline/snapshot/recipe';
+import { GADGET_LABEL_INDEX, GADGET_TABLE } from '../../data/typeorm/migration-baseline/snapshot/schema';
 import {
     createIntegrationDataSourceOptions,
     supportsSchemaSnapshot,
@@ -176,9 +190,92 @@ async function build(
 
 describe.runIf(supportsSchemaSnapshot(driver))(`src/database/schema/snapshot (${driver})`, () => {
     // the A/B/C recipe: A runs the legacy chain, B the baseline, C the chain and then adopts the baseline
-    it.todo('chain and baseline produce equal snapshots');
-    it.todo('reports an expression index missing from the baseline');
-    it.todo('adoption keeps the snapshot and adds one marker');
+    describe('baseline recipe', () => {
+        // postgres and cockroachdb: a database of its own, whose default schema typeorm and raw DDL
+        // agree on; mysql and mariadb: the data source connects to the probe database
+        const scope = (): ProbeScope => {
+            if (driver === 'postgres' || driver === 'cockroachdb') {
+                return {
+                    drop: [`DROP DATABASE IF EXISTS ${SCOPE} ${driver === 'postgres' ? 'WITH (FORCE)' : 'CASCADE'}`],
+                    create: [`CREATE DATABASE ${SCOPE}`],
+                    options: { database: SCOPE },
+                    session: [],
+                };
+            }
+
+            if (driver === 'mysql' || driver === 'mariadb') {
+                return { ...MYSQL_SCOPE, options: { database: SCOPE } };
+            }
+
+            return SCOPES[driver as keyof typeof SCOPES];
+        };
+
+        async function reset() {
+            await admin(scope().drop, true);
+            await admin(scope().create, false);
+        }
+
+        async function open(migrations: any[]) {
+            const dataSource = new DataSource(createIntegrationDataSourceOptions([], { ...scope().options, migrations }));
+
+            await dataSource.initialize();
+
+            return dataSource;
+        }
+
+        afterAll(async () => {
+            if (driver) {
+                await admin(scope().drop, true);
+            }
+        });
+
+        it('chain and baseline produce equal snapshots', async () => {
+            await reset();
+
+            const expected = await snapshotGadgetChain(open);
+
+            expect(expected.objects).toContainEqual(expect.objectContaining({ kind: 'table', name: GADGET_TABLE }));
+            expect(expected.objects).toContainEqual(expect.objectContaining({ table: GADGET_TABLE, name: GADGET_LABEL_INDEX }));
+
+            await reset();
+
+            const actual = await snapshotGadgetInstall(open, GadgetBaseline1710000000003);
+
+            expect(compareSchemaSnapshots(expected, actual)).toEqual([]);
+            expect(() => assertSchemaSnapshotsEqual(expected, actual)).not.toThrow();
+        }, 180_000);
+
+        it('reports a hand-written index missing from the baseline', async () => {
+            await reset();
+
+            const expected = await snapshotGadgetChain(open);
+
+            await reset();
+
+            const actual = await snapshotGadgetInstall(open, GadgetBaselineWithoutIndex1710000000003);
+
+            expect(compareSchemaSnapshots(expected, actual)).toEqual([{
+                kind: 'index',
+                table: GADGET_TABLE,
+                name: GADGET_LABEL_INDEX,
+                type: 'missing',
+                expected: expect.any(String),
+            }]);
+        }, 180_000);
+
+        it('adoption keeps the snapshot and adds one marker', async () => {
+            await reset();
+
+            const expected = await snapshotGadgetChain(open);
+
+            await reset();
+
+            const { snapshot, names } = await snapshotGadgetAdoption(open);
+
+            expect(compareSchemaSnapshots(expected, snapshot)).toEqual([]);
+            expect(names).toEqual([...GADGET_CHAIN.map((migration) => migration.name), GadgetBaseline1710000000003.name]);
+        }, 180_000);
+    });
 
     describe('probes', () => {
         // the body runs for a skipped suite too, without a driver

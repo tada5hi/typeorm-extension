@@ -36,6 +36,8 @@ function column(name: string, a: string, b: string): SnapshotProbe {
 }
 
 const T = 'CREATE TABLE t (a INT)';
+const GENERATED = 'CREATE TABLE t (id INT PRIMARY KEY, a INT, v INT AS (a + 1) VIRTUAL, s INT AS (a * 2) STORED, ' +
+    'd DATETIME DEFAULT CURRENT_TIMESTAMP, e INT DEFAULT (a + 1))';
 const TEXT = 'CREATE TABLE t (a VARCHAR(20), h TEXT, g POINT NOT NULL)';
 const PARENT = 'CREATE TABLE p (id INT PRIMARY KEY)';
 const ODD = [
@@ -84,6 +86,12 @@ export const MYSQL_COMMON_PROBES: SnapshotProbe[] = [
         b: ODD,
         equal: true,
     },
+    {
+        name: 'generated columns and expression defaults built twice',
+        a: [GENERATED],
+        b: [GENERATED],
+        equal: true,
+    },
     differ('odd names: a dot in a table name is no column', ['CREATE TABLE `a.b` (c INT)'], ['CREATE TABLE a (`b.c` INT)']),
     column('column type', 'a INT', 'a BIGINT'),
     column('column length', 'a VARCHAR(10)', 'a VARCHAR(20)'),
@@ -95,6 +103,7 @@ export const MYSQL_COMMON_PROBES: SnapshotProbe[] = [
     column('generated virtual vs stored', 'a INT, v INT AS (a + 1) VIRTUAL', 'a INT, v INT AS (a + 1) STORED'),
     column('generated expression', 'a INT, v INT AS (a + 1) VIRTUAL', 'a INT, v INT AS (a + 2) VIRTUAL'),
     column('invisible column', 'a INT INVISIBLE', 'a INT'),
+    column('default expression vs generated', 'a INT, v INT DEFAULT (a + 1)', 'a INT, v INT AS (a + 1)'),
     column('column charset', 'a VARCHAR(5) CHARACTER SET latin1', 'a VARCHAR(5) CHARACTER SET utf8mb4'),
     column('column collation', 'a VARCHAR(5) COLLATE utf8mb4_bin', 'a VARCHAR(5) COLLATE utf8mb4_general_ci'),
     column('column comment', 'a INT COMMENT \'one\'', 'a INT COMMENT \'two\''),
@@ -133,6 +142,13 @@ export const MYSQL_COMMON_PROBES: SnapshotProbe[] = [
         [PARENT, 'CREATE TABLE t (r INT, CONSTRAINT t_r FOREIGN KEY (r) REFERENCES p (id))'],
     ),
     differ('check expression', ['CREATE TABLE t (a INT, CONSTRAINT t_a CHECK (a > 0))'], ['CREATE TABLE t (a INT, CONSTRAINT t_a CHECK (a > 1))']),
+    differ('unnamed check', ['CREATE TABLE t (a INT CHECK (a > 0))'], [T]),
+    // a literal is no qualifier, also when it names the own database
+    differ(
+        'own database inside a literal',
+        ['CREATE TABLE t (`it\'s` VARCHAR(20), CONSTRAINT t_a CHECK (`it\'s` <> \'snapshot_probe.x\'))'],
+        ['CREATE TABLE t (`it\'s` VARCHAR(20), CONSTRAINT t_a CHECK (`it\'s` <> \'x\'))'],
+    ),
     differ('view body', ['CREATE VIEW v AS SELECT 1 AS a'], ['CREATE VIEW v AS SELECT 2 AS a']),
     differ('view security', ['CREATE SQL SECURITY INVOKER VIEW v AS SELECT 1 AS a'], ['CREATE VIEW v AS SELECT 1 AS a']),
     differ(
@@ -158,6 +174,12 @@ export const MYSQL_COMMON_PROBES: SnapshotProbe[] = [
 
 export const MYSQL_PROBES: SnapshotProbe[] = [
     ...MYSQL_COMMON_PROBES,
+    {
+        name: 'functional index built twice',
+        a: ['CREATE TABLE t (a INT, KEY t_a ((a + 3)))'],
+        b: ['CREATE TABLE t (a INT, KEY t_a ((a + 3)))'],
+        equal: true,
+    },
     differ('functional index', ['CREATE TABLE t (a VARCHAR(5), KEY t_a ((lower(a))))'], ['CREATE TABLE t (a VARCHAR(5), KEY t_a ((upper(a))))']),
     differ('index visibility', [T, 'CREATE INDEX t_a ON t (a) INVISIBLE'], [T, 'CREATE INDEX t_a ON t (a)']),
     differ(
