@@ -1,8 +1,12 @@
 import { SchemaSnapshotError } from '../../../../errors/schema-snapshot';
-import { collapseWhitespace, isExcluded } from '../normalize';
-import type { SchemaSnapshotObject, SchemaSnapshotObjectKind, SnapshotReader } from '../types';
+import { assertNothingUnread, collapseWhitespace, joinParts } from '../normalize';
+import type {
+    SchemaSnapshotObject,
+    SchemaSnapshotObjectKind,
+    SnapshotReader,
+    SnapshotStatement,
+} from '../types';
 import { MSSQL_VERSION_STATEMENT, buildMssqlStatements } from './statements';
-import type { MssqlStatement } from './types';
 
 type Row = Record<string, string | number | boolean | null>;
 
@@ -80,13 +84,6 @@ type IndexRow = {
 };
 
 /**
- * The parts which apply, joined by a space.
- */
-function join(...parts: (string | false | null | undefined)[]): string {
-    return parts.filter((part) => !!part).join(' ');
-}
-
-/**
  * A system type as DDL writes it: the length of a string or binary type (`max` for -1, the
  * characters of a unicode one), the precision and scale of a decimal, the fractional seconds of
  * a time type.
@@ -141,7 +138,7 @@ function tableOf(row: TableRow): SchemaSnapshotObject {
         kind: 'table',
         table: null,
         name: row.name,
-        definition: join(
+        definition: joinParts(
             !!row.period && `PERIOD FOR SYSTEM_TIME (${row.period})`,
             row.temporal === 2 && `SYSTEM_VERSIONING = ON (HISTORY_TABLE = ${history}, HISTORY_RETENTION_PERIOD = ${retention})`,
             row.changeTracking !== null && `CHANGE_TRACKING = ON (TRACK_COLUMNS_UPDATED = ${row.changeTracking ? 'ON' : 'OFF'})`,
@@ -177,7 +174,7 @@ function columnOf(row: ColumnRow): SchemaSnapshotObject {
         kind: 'column',
         table: row.table,
         name: row.name,
-        definition: join(
+        definition: joinParts(
             row.alias ? row.type : typeOf(row),
             row.computed !== null && `AS ${row.computed}`,
             row.persisted && 'PERSISTED',
@@ -208,13 +205,13 @@ function indexOf(row: IndexRow): SchemaSnapshotObject {
     const columnstore = row.type.endsWith('COLUMNSTORE');
     const head = row.constraint ?
         `${row.constraint === 'PK' ? 'PRIMARY KEY' : 'UNIQUE'} ${row.type}` :
-        join(row.unique && 'UNIQUE', row.type, 'INDEX');
+        joinParts(row.unique && 'UNIQUE', row.type, 'INDEX');
 
     return {
         kind: row.constraint ? 'constraint' : 'index',
         table: row.table,
         name: row.constraint && row.systemNamed ? '#' : row.name,
-        definition: join(
+        definition: joinParts(
             head,
             row.keys && `(${row.keys})`,
             row.included && (columnstore ? `(${row.included})` : `INCLUDE (${row.included})`),
@@ -251,7 +248,7 @@ function moduleOf(row: Row): SchemaSnapshotObject {
         kind,
         table: kind === 'trigger' ? row.table as string : null,
         name: row.name as string,
-        definition: join(
+        definition: joinParts(
             collapseWhitespace(row.definition as string, 'mssql'),
             !row.ansiNulls && 'ANSI_NULLS OFF',
             !row.quotedIdentifier && 'QUOTED_IDENTIFIER OFF',
@@ -281,7 +278,7 @@ function moduleOf(row: Row): SchemaSnapshotObject {
  * every definition but a comment.
  */
 export const readMssqlSnapshot: SnapshotReader = async (context) => {
-    const query = async <T = Row>(statement: MssqlStatement) => await context.queryRunner
+    const query = async <T = Row>(statement: SnapshotStatement) => await context.queryRunner
         .query(statement.query, statement.parameters) as T[];
     const [{ version }] = await query<{ version: number }>(MSSQL_VERSION_STATEMENT);
 
@@ -290,20 +287,15 @@ export const readMssqlSnapshot: SnapshotReader = async (context) => {
     }
 
     const statements = buildMssqlStatements(context.schema, version);
-    const unread = await query(statements.unread);
 
-    if (unread.length > 0) {
-        const names = unread.map((row) => `${row.kind} ${row.name}`).join(', ');
-
-        throw SchemaSnapshotError.notReadable(unread[0].kind as string, `the schema holds objects the snapshot does not read: ${names}`);
-    }
+    assertNothingUnread(await query(statements.unread));
 
     const tables = await query<TableRow>(statements.tables);
     // the history table (in the schema) of an excluded table goes with it
     const dropped = new Set(tables
-        .filter((row) => row.historyName !== null && row.historySchema === null && isExcluded(context, row.name))
+        .filter((row) => row.historyName !== null && row.historySchema === null && context.isExcluded(row.name))
         .map((row) => row.historyName));
-    const kept = (table: unknown) => table === null || (!isExcluded(context, table as string) && !dropped.has(table as string));
+    const kept = (table: unknown) => table === null || (!context.isExcluded(table as string) && !dropped.has(table as string));
     // a history table the server named after an object id, and its index, go by their stand-in
     const renames = new Map(tables
         .flatMap((row): [string, string][] => (row.historyGenerated ? [[row.historyName as string, historyNameOf(row)]] : [])));
@@ -341,7 +333,7 @@ export const readMssqlSnapshot: SnapshotReader = async (context) => {
             kind: 'type',
             table: null,
             name: row.name,
-            definition: join(typeOf(row), row.collation && `COLLATE ${row.collation}`, !row.nullable && 'NOT NULL'),
+            definition: joinParts(typeOf(row), row.collation && `COLLATE ${row.collation}`, !row.nullable && 'NOT NULL'),
         });
     }
 

@@ -1,12 +1,18 @@
 import { SchemaSnapshotError } from '../../../../errors/schema-snapshot';
-import { collapseWhitespace, isExcluded, splitElements } from '../normalize';
-import { decodeSnapshotName, tokenizeSnapshotExpression } from '../tokens';
+import {
+    assertNothingUnread,
+    findParenthesized,
+    joinParts,
+    readTokens,
+    splitElements,
+    textOf,
+} from '../normalize';
+import { decodeSnapshotName } from '../tokens';
 import type {
     SchemaSnapshotObject,
     SchemaSnapshotObjectKind,
     SnapshotReadContext,
     SnapshotReader,
-    SnapshotToken,
 } from '../types';
 import { MYSQL_STATEMENTS, buildMysqlShowStatement } from './statements';
 
@@ -44,20 +50,6 @@ function unwrapPattern(type: Type): RegExp {
     const literals = String.raw`'(?:\\[\s\S]|''|[^'\\])*'|"(?:\\[\s\S]|""|[^"\\])*"`;
 
     return new RegExp(`${literals}|\`(?:\`\`|[^\`])*\`|\\/\\*${mariadb}!\\d*|\\*\\/`, 'g');
-}
-
-function tokensOf(text: string, type: Type, kind: SchemaSnapshotObjectKind): SnapshotToken[] {
-    const tokens = tokenizeSnapshotExpression(text, type);
-
-    if (!tokens) {
-        throw SchemaSnapshotError.notReadable(kind, `the quoting of the definition can not be read for sure: ${text}`);
-    }
-
-    return tokens;
-}
-
-function textOf(tokens: SnapshotToken[], type: Type): string {
-    return collapseWhitespace(tokens.map((token) => token.text).join(''), type);
 }
 
 /**
@@ -102,14 +94,8 @@ function unwrap(text: string, type: Type): string {
  * a constraint, each key (`[UNIQUE | FULLTEXT | SPATIAL | ...] KEY name ...`) an index.
  */
 function tableOf(name: string, text: string, type: Type): SchemaSnapshotObject[] {
-    const tokens = tokensOf(unwrap(text, type), type, 'table');
-    const open = tokens.findIndex((token) => token.text === '(');
-    let close = -1;
-
-    for (let i = open, depth = 0; open !== -1 && close === -1 && i < tokens.length; i++) {
-        depth += Number(tokens[i].text === '(') - Number(tokens[i].text === ')');
-        close = depth === 0 ? i : -1;
-    }
+    const tokens = readTokens(unwrap(text, type), type, 'table');
+    const [open, close] = findParenthesized(tokens);
 
     if (close === -1) {
         throw SchemaSnapshotError.notReadable('table', `the column list of ${name} can not be found: ${text}`);
@@ -126,7 +112,7 @@ function tableOf(name: string, text: string, type: Type): SchemaSnapshotObject[]
     const objects: SchemaSnapshotObject[] = [];
 
     for (const element of splitElements(tokens.slice(open + 1, close).map((token) => token.text).join(''), type)) {
-        const parts = tokensOf(element, type, 'table');
+        const parts = readTokens(element, type, 'table');
         const named = parts.findIndex((token) => token.kind === 'identifier');
         const head = named === -1 ? '' : textOf(parts.slice(0, named), type);
         const definition = textOf(parts, type);
@@ -175,7 +161,7 @@ function tableOf(name: string, text: string, type: Type): SchemaSnapshotObject[]
  * one, before the object keyword) and a trailing `;`, with whitespace collapsed.
  */
 function withoutDefiner(text: string, type: Type, kind: SchemaSnapshotObjectKind): string {
-    const tokens = tokensOf(text, type, kind);
+    const tokens = readTokens(text, type, kind);
     const keyword = tokens.findIndex((token) => /^(?:VIEW|TRIGGER|PROCEDURE|FUNCTION)$/i.test(token.text));
     const start = tokens.findIndex((token, i) => i < keyword && /^DEFINER$/i.test(token.text) && tokens[i + 1]?.text === '=');
     let end = start;
@@ -262,16 +248,10 @@ export const readMysqlSnapshot: SnapshotReader = async (context: SnapshotReadCon
             'show_gipk_in_create_table_and_information_schema OFF');
     }
 
-    const unread = [
+    assertNothingUnread([
         ...await query(MYSQL_STATEMENTS.unread, 'event'),
         ...Number(session.libraries) > 0 ? await query(MYSQL_STATEMENTS.libraries, 'library') : [],
-    ];
-
-    if (unread.length > 0) {
-        const names = unread.map((row) => `${row.kind} ${row.name}`).join(', ');
-
-        throw SchemaSnapshotError.notReadable(unread[0].kind as string, `the database holds objects the snapshot does not read: ${names}`);
-    }
+    ], 'database');
 
     const objects: SchemaSnapshotObject[] = [];
 
@@ -287,7 +267,7 @@ export const readMysqlSnapshot: SnapshotReader = async (context: SnapshotReadCon
         // a trigger belongs to its table; tables, views and sequences share one namespace
         const owner = kind === 'routine' ? null : table ?? name;
 
-        if (owner !== null && isExcluded(context, owner)) {
+        if (owner !== null && context.isExcluded(owner)) {
             continue;
         }
 
@@ -305,7 +285,7 @@ export const readMysqlSnapshot: SnapshotReader = async (context: SnapshotReadCon
                 kind,
                 table,
                 name,
-                definition: textOf(tokensOf(text, type, kind), type),
+                definition: textOf(readTokens(text, type, kind), type),
             });
         } else {
             // the body is read with backslash escapes: one written without them can be misread
@@ -323,7 +303,7 @@ export const readMysqlSnapshot: SnapshotReader = async (context: SnapshotReadCon
                 kind,
                 table,
                 name,
-                definition: [withoutDefiner(text, type, kind), order, settings].filter((part) => part).join(' '),
+                definition: joinParts(withoutDefiner(text, type, kind), order, settings),
             });
         }
     }

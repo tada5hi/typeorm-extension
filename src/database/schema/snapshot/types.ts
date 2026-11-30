@@ -91,12 +91,20 @@ export type SchemaSnapshotDifference = {
 
 /**
  * What a driver reader reads: the schema (postgres, cockroachdb, mssql), database (mysql,
- * mariadb), owner (oracle) or `main` (better-sqlite3), without the tables in `excluded`.
+ * mariadb), owner (oracle) or `main` (better-sqlite3), without the tables `isExcluded` tells.
  */
 export type SnapshotReadContext = {
     queryRunner: QueryRunner,
     schema: string,
-    excluded: Set<string>,
+    isExcluded: (table: string) => boolean,
+};
+
+/**
+ * A catalogue query and its parameters.
+ */
+export type SnapshotStatement = {
+    query: string,
+    parameters: unknown[],
 };
 
 /**

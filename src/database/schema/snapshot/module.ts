@@ -3,11 +3,16 @@ import { InstanceChecker } from 'typeorm';
 import { DriverError } from '../../../errors/driver';
 import { SchemaSnapshotError } from '../../../errors/schema-snapshot';
 import { useInitializedDataSource } from '../utils';
-import { sortSnapshotObjects } from './normalize';
+import { buildExcludedPredicate, sortSnapshotObjects } from './normalize';
 import { readSnapshotOwnSchema, stripSnapshotOwnQualifier } from './qualifier';
 import { READERS } from './readers';
 import { withSnapshotSearchPath } from './search-path';
 import type { SchemaSnapshot, SchemaSnapshotOptions, SnapshotReader } from './types';
+
+/**
+ * The query runners a snapshot reads through right now: a runner is one session.
+ */
+const busy = new WeakSet<QueryRunner>();
 
 async function readSnapshot(
     dataSource: DataSource,
@@ -22,17 +27,18 @@ async function readSnapshot(
         throw SchemaSnapshotError.notReadable('schema', `the ${options.type} session has no current schema`);
     }
 
-    const excluded = new Set([
+    const isExcluded = buildExcludedPredicate([
         options.migrationsTableName ?? 'migrations',
         (options as { metadataTableName?: string }).metadataTableName ?? 'typeorm_metadata',
         ...ignoreTables,
-    ]);
+    ], options.type);
 
-    const objects = await reader({
+    // postgres prints objects outside the search path qualified: pin it to the target schema
+    const objects = await withSnapshotSearchPath(queryRunner, schema, () => reader({
         queryRunner,
         schema,
-        excluded,
-    });
+        isExcluded,
+    }));
 
     return {
         // better-sqlite3 keeps the text as written: a `main.` there is the user's own; a comment
@@ -60,10 +66,11 @@ async function cleanUp(step: () => Promise<void>, failed: boolean): Promise<void
 /**
  * Read a normalized description of the database schema: every table, column, index,
  * constraint, comment, view, trigger, rule, policy, routine, sequence, user-defined type,
- * collation and extension, as the database's own catalogue defines it. Nothing is written: a data source built from options
- * has `synchronize`, `migrationsRun` and `dropSchema` disabled, and an uninitialized DataSource
- * with any of them enabled is inspected through an own instance (see `getSchemaDrift`). The
- * migrations and metadata tables are left out, with everything that belongs to them.
+ * collation and extension, as the database's own catalogue defines it. Nothing is written: a
+ * data source built from options has `synchronize`, `migrationsRun` and `dropSchema` disabled,
+ * and an uninitialized DataSource with any of them enabled is inspected through an own instance
+ * (see `getSchemaDrift`). The migrations and metadata tables are left out, with everything that
+ * belongs to them.
  *
  * @throws DriverError for a driver without a catalogue reader (supported: postgres, cockroachdb,
  * mysql, mariadb, better-sqlite3, mssql, oracle), before connecting.
@@ -95,10 +102,18 @@ export async function getSchemaSnapshot(
     try {
         queryRunner = options.queryRunner ?? dataSource.createQueryRunner();
 
-        const runner = queryRunner;
+        // a second read would interleave with the first in the one session
+        if (busy.has(queryRunner)) {
+            throw SchemaSnapshotError.queryRunnerInUse();
+        }
 
-        // postgres prints objects outside the search path qualified: pin it to the target schema
-        return await withSnapshotSearchPath(runner, () => readSnapshot(dataSource, runner, reader, options.ignoreTables ?? []));
+        busy.add(queryRunner);
+
+        try {
+            return await readSnapshot(dataSource, queryRunner, reader, options.ignoreTables ?? []);
+        } finally {
+            busy.delete(queryRunner);
+        }
     } catch (error) {
         failed = true;
 

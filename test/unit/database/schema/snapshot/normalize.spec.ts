@@ -1,9 +1,8 @@
-import type { QueryRunner } from 'typeorm';
 import { describe, expect, it } from 'vitest';
 import {
+    buildExcludedPredicate,
     collapseWhitespace,
     escapeMysqlIdentifier,
-    isExcluded,
     splitElements,
 } from '../../../../../src/database/schema/snapshot/normalize';
 
@@ -69,19 +68,15 @@ describe('database/schema/snapshot/normalize', () => {
     });
 
     it('tells excluded tables', () => {
-        const contextOf = (type: string) => ({
-            queryRunner: { connection: { options: { type } } } as unknown as QueryRunner,
-            excluded: new Set(['migrations', 'äx']),
-        });
-        const postgres = contextOf('postgres');
-        const sqlite = contextOf('better-sqlite3');
+        const postgres = buildExcludedPredicate(['migrations', 'äx'], 'postgres');
+        const sqlite = buildExcludedPredicate(['migrations', 'äx'], 'better-sqlite3');
 
-        expect(isExcluded(postgres, 'migrations')).toBe(true);
-        expect(isExcluded(postgres, 'Migrations')).toBe(false);
+        expect(postgres('migrations')).toBe(true);
+        expect(postgres('Migrations')).toBe(false);
         // sqlite names are case-insensitive, for ASCII letters only
-        expect(isExcluded(sqlite, 'MIGRATIONS')).toBe(true);
-        expect(isExcluded(sqlite, 'äX')).toBe(true);
-        expect(isExcluded(sqlite, 'Äx')).toBe(false);
-        expect(isExcluded(sqlite, 'other')).toBe(false);
+        expect(sqlite('MIGRATIONS')).toBe(true);
+        expect(sqlite('äX')).toBe(true);
+        expect(sqlite('Äx')).toBe(false);
+        expect(sqlite('other')).toBe(false);
     });
 });

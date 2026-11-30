@@ -1,6 +1,12 @@
 import { SchemaSnapshotError } from '../../../../errors/schema-snapshot';
-import { collapseWhitespace, isExcluded, splitElements } from '../normalize';
-import { decodeSnapshotName, tokenizeSnapshotExpression } from '../tokens';
+import {
+    assertNothingUnread,
+    findParenthesized,
+    readTokens,
+    splitElements,
+    textOf,
+} from '../normalize';
+import { decodeSnapshotName } from '../tokens';
 import type {
     SchemaSnapshotObject,
     SchemaSnapshotObjectKind,
@@ -11,20 +17,6 @@ import type {
 import { ORACLE_STATEMENTS } from './statements';
 
 type Row = Record<string, string | number | null>;
-
-function tokensOf(text: string, kind: string): SnapshotToken[] {
-    const tokens = tokenizeSnapshotExpression(text, 'oracle');
-
-    if (!tokens) {
-        throw SchemaSnapshotError.notReadable(kind, `the quoting of the definition can not be read for sure: ${text}`);
-    }
-
-    return tokens;
-}
-
-function textOf(tokens: SnapshotToken[]): string {
-    return collapseWhitespace(tokens.map((token) => token.text).join(''), 'oracle');
-}
 
 function isBlank(token: SnapshotToken | undefined): boolean {
     return !!token && token.kind === 'other' && /^\s$/.test(token.text);
@@ -137,10 +129,10 @@ function constraintOf(table: string, tokens: SnapshotToken[]): SchemaSnapshotObj
     const words = wordsOf(tokens);
     const named = words[0]?.text === 'CONSTRAINT' && words[1]?.kind === 'identifier';
     const rest = named ? tokens.slice(tokens.indexOf(words[1]) + 1) : tokens;
-    const definition = textOf(rest);
+    const definition = textOf(rest, 'oracle');
 
     if (!/^(?:CHECK|PRIMARY KEY|UNIQUE|FOREIGN KEY)\b/.test(definition)) {
-        throw SchemaSnapshotError.notReadable('table', `the element ${textOf(tokens)} of ${table} is not a column or constraint`);
+        throw SchemaSnapshotError.notReadable('table', `the element ${textOf(tokens, 'oracle')} of ${table} is not a column or constraint`);
     }
 
     return {
@@ -158,17 +150,11 @@ function constraintOf(table: string, tokens: SnapshotToken[]): SchemaSnapshotObj
  * after it a constraint. Its `CREATE INDEX` statements are read with the indexes.
  */
 function tableOf(name: string, text: string, generated: Set<string>): SchemaSnapshotObject[] {
-    const [create, ...others] = statementsOf(scrub(tokensOf(text, 'table'), generated));
-    const open = create.findIndex((token) => token.text === '(');
-    let close = -1;
-
-    for (let i = open, depth = 0; open !== -1 && close === -1 && i < create.length; i++) {
-        depth += Number(create[i].text === '(') - Number(create[i].text === ')');
-        close = depth === 0 ? i : -1;
-    }
+    const [create, ...others] = statementsOf(scrub(readTokens(text, 'oracle', 'table'), generated));
+    const [open, close] = findParenthesized(create);
 
     // a heap, index-organized or temporary table; not an object, blockchain, immutable, ... one
-    if (close === -1 || !/^CREATE (?:GLOBAL TEMPORARY )?TABLE "(?:[^"]|"")+"\."(?:[^"]|"")+"$/.test(textOf(create.slice(0, open)))) {
+    if (close === -1 || !/^CREATE (?:GLOBAL TEMPORARY )?TABLE "(?:[^"]|"")+"\."(?:[^"]|"")+"$/.test(textOf(create.slice(0, open), 'oracle'))) {
         throw SchemaSnapshotError.notReadable('table', `the definition of ${name} is not read: ${text}`);
     }
 
@@ -176,17 +162,17 @@ function tableOf(name: string, text: string, generated: Set<string>): SchemaSnap
         kind: 'table',
         table: null,
         name,
-        definition: textOf([...create.slice(0, open), ...create.slice(close + 1)]),
+        definition: textOf([...create.slice(0, open), ...create.slice(close + 1)], 'oracle'),
     }];
 
-    for (const element of splitElements(textOf(create.slice(open + 1, close)), 'oracle')) {
-        const tokens = tokensOf(element, 'table');
+    for (const element of splitElements(textOf(create.slice(open + 1, close), 'oracle'), 'oracle')) {
+        const tokens = readTokens(element, 'oracle', 'table');
 
         objects.push(tokens[0].kind === 'identifier' ? {
             kind: 'column',
             table: name,
             name: decodeSnapshotName(tokens[0]),
-            definition: textOf(withoutStart(tokens.slice(1))),
+            definition: textOf(withoutStart(tokens.slice(1)), 'oracle'),
         } : constraintOf(name, tokens));
     }
 
@@ -198,8 +184,8 @@ function tableOf(name: string, text: string, generated: Set<string>): SchemaSnap
 
         if (words[0].text === 'ALTER' && words[1].text === 'TABLE' && named) {
             objects.push(constraintOf(name, statement.slice(statement.indexOf(words[add]) + 1)));
-        } else if (!/^CREATE (?:UNIQUE |BITMAP )?INDEX /.test(textOf(statement))) {
-            throw SchemaSnapshotError.notReadable('table', `the statement ${textOf(statement)} of ${name} is not read`);
+        } else if (!/^CREATE (?:UNIQUE |BITMAP )?INDEX /.test(textOf(statement, 'oracle'))) {
+            throw SchemaSnapshotError.notReadable('table', `the statement ${textOf(statement, 'oracle')} of ${name} is not read`);
         }
     }
 
@@ -252,32 +238,26 @@ export const readOracleSnapshot: SnapshotReader = async (context: SnapshotReadCo
         // inside the try: a setup failing half way is reset too
         await query(ORACLE_STATEMENTS.setup);
 
-        const unread = await query(ORACLE_STATEMENTS.unread);
-
-        if (unread.length > 0) {
-            const names = unread.map((row) => `${row.kind} ${row.name}`).join(', ');
-
-            throw SchemaSnapshotError.notReadable(unread[0].kind as string, `the schema holds objects the snapshot does not read: ${names}`);
-        }
+        assertNothingUnread(await query(ORACLE_STATEMENTS.unread));
 
         const generated = new Set((await query(ORACLE_STATEMENTS.generated)).map((row) => row.name as string));
         const known = new Set<string>();
         const objects: SchemaSnapshotObject[] = [];
 
         for (const row of await query(ORACLE_STATEMENTS.tables)) {
-            if (!isExcluded(context, row.name as string)) {
+            if (!context.isExcluded(row.name as string)) {
                 known.add(row.name as string);
                 objects.push(...tableOf(row.name as string, row.ddl as string, generated));
             }
         }
 
         for (const row of await query(ORACLE_STATEMENTS.indexes)) {
-            if (!isExcluded(context, row.table as string)) {
+            if (!context.isExcluded(row.table as string)) {
                 objects.push({
                     kind: 'index',
                     table: row.table as string,
                     name: generated.has(row.name as string) ? '#' : row.name as string,
-                    definition: textOf(scrub(tokensOf(row.ddl as string, 'index'), generated)) +
+                    definition: textOf(scrub(readTokens(row.ddl as string, 'oracle', 'index'), generated), 'oracle') +
                         (row.visibility === 'INVISIBLE' ? ' INVISIBLE' : ''),
                 });
             }
@@ -289,7 +269,7 @@ export const readOracleSnapshot: SnapshotReader = async (context: SnapshotReadCo
             // a view goes when it is named, a trigger with its table or view
             const owner = (kind === 'view' ? row.name : row.table) as string | null;
 
-            if (owner !== null && isExcluded(context, owner)) {
+            if (owner !== null && context.isExcluded(owner)) {
                 continue;
             }
 
@@ -297,7 +277,7 @@ export const readOracleSnapshot: SnapshotReader = async (context: SnapshotReadCo
                 known.add(row.name as string);
             }
 
-            const tokens = tokensOf(row.ddl as string, kind);
+            const tokens = readTokens(row.ddl as string, 'oracle', kind);
             let kept = tokens;
 
             if (kind === 'sequence') {
@@ -310,7 +290,7 @@ export const readOracleSnapshot: SnapshotReader = async (context: SnapshotReadCo
                 kind,
                 table: row.table as string | null,
                 name: row.name as string,
-                definition: textOf(kept),
+                definition: textOf(kept, 'oracle'),
             });
         }
 

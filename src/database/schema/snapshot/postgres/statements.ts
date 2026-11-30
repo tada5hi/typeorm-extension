@@ -1,4 +1,4 @@
-import type { PostgresStatement, PostgresStatements } from './types';
+import type { SnapshotStatement } from '../types';
 
 /**
  * The oid of the target schema, bound as `$1`.
@@ -258,11 +258,12 @@ const UNREAD_OBJECTS = UNREAD.map(([kind, catalog, name, namespace, condition]) 
  * The catalogue statements of the postgres reader, each bound to the target schema (but the
  * server version and the extensions, which belong to the database).
  */
-export function buildPostgresStatements(schema: string): PostgresStatements {
-    const bound = (query: string): PostgresStatement => ({ query, parameters: [schema] });
+export function buildPostgresStatements(schema: string) {
+    const bound = (query: string): SnapshotStatement => ({ query, parameters: [schema] });
+    const unbound = (query: string): SnapshotStatement => ({ query, parameters: [] });
 
     return {
-        version: { query: 'SELECT current_setting(\'server_version_num\')::int AS "version"', parameters: [] },
+        version: unbound('SELECT current_setting(\'server_version_num\')::int AS "version"'),
         unread: bound(UNREAD_OBJECTS),
         relations: bound(RELATIONS),
         columns: bound(COLUMNS),
@@ -275,7 +276,7 @@ export function buildPostgresStatements(schema: string): PostgresStatements {
         sequences: bound(SEQUENCES),
         types: bound(TYPES),
         collations: bound(COLLATIONS),
-        extensions: { query: EXTENSIONS, parameters: [] },
+        extensions: unbound(EXTENSIONS),
         comments: bound(COMMENTS),
     };
 }

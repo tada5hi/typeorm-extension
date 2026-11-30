@@ -476,7 +476,7 @@ describe('database/schema/snapshot/sqlite', () => {
         await expect(readSqliteSnapshot({
             queryRunner,
             schema: 'main',
-            excluded: new Set(),
+            isExcluded: () => false,
         }))
             .rejects.toThrow('the columns of t can not be told apart');
     });
@@ -490,7 +490,7 @@ describe('database/schema/snapshot/sqlite', () => {
                 },
             } as unknown as QueryRunner,
             schema: 'main',
-            excluded: new Set(),
+            isExcluded: () => false,
         });
 
         await expect(readWith('no such table: pragma_table_list')).rejects.toThrow(SchemaSnapshotError);

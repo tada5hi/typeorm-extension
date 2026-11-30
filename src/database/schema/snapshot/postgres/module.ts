@@ -1,8 +1,7 @@
 import { SchemaSnapshotError } from '../../../../errors/schema-snapshot';
-import { isExcluded } from '../normalize';
-import type { SchemaSnapshotObject, SnapshotReader } from '../types';
+import { assertNothingUnread, joinParts } from '../normalize';
+import type { SchemaSnapshotObject, SnapshotReader, SnapshotStatement } from '../types';
 import { buildPostgresStatements } from './statements';
-import type { PostgresStatement } from './types';
 
 type Row = Record<string, string | null>;
 
@@ -66,13 +65,6 @@ const STATES: Record<string, string> = {
 };
 
 /**
- * The parts which apply, joined by a space.
- */
-function join(...parts: (string | false | null | undefined)[]): string {
-    return parts.filter((part) => !!part).join(' ');
-}
-
-/**
  * A table: `UNLOGGED`, typed (`OF`), partition of a parent with its bound, inherited tables,
  * partition key, access method other than heap, storage options, row level security, replica
  * identity other than the default and the `CLUSTER ON` index; empty for a plain table. A view:
@@ -92,8 +84,8 @@ function relationOf(row: RelationRow): SchemaSnapshotObject {
             table: null,
             name: row.name,
             definition: materialized ?
-                join('MATERIALIZED VIEW', accessMethod, options, `AS ${(row.view ?? '').trim()}`, !row.populated && 'WITH NO DATA', clusterOn) :
-                join('VIEW', options, `AS ${(row.view ?? '').trim()}`),
+                joinParts('MATERIALIZED VIEW', accessMethod, options, `AS ${(row.view ?? '').trim()}`, !row.populated && 'WITH NO DATA', clusterOn) :
+                joinParts('VIEW', options, `AS ${(row.view ?? '').trim()}`),
         };
     }
 
@@ -103,7 +95,7 @@ function relationOf(row: RelationRow): SchemaSnapshotObject {
         kind: 'table',
         table: null,
         name: row.name,
-        definition: join(
+        definition: joinParts(
             row.persistence === 'u' && 'UNLOGGED',
             row.ofType && `OF ${row.ofType}`,
             row.parent && `PARTITION OF ${row.parent} ${row.bound}`,
@@ -135,7 +127,7 @@ function columnOf(row: ColumnRow): SchemaSnapshotObject {
         kind: 'column',
         table: row.table,
         name: row.name,
-        definition: join(
+        definition: joinParts(
             row.type,
             row.notNull && 'NOT NULL',
             row.notNullOptions,
@@ -161,7 +153,7 @@ function typeOf(row: TypeRow): SchemaSnapshotObject {
 
             break;
         case 'd':
-            definition = join(
+            definition = joinParts(
                 `DOMAIN ${row.base}`,
                 row.collation && `COLLATE ${row.collation}`,
                 row.default !== null && `DEFAULT ${row.default}`,
@@ -221,7 +213,7 @@ function typeOf(row: TypeRow): SchemaSnapshotObject {
  */
 export const readPostgresSnapshot: SnapshotReader = async (context) => {
     const statements = buildPostgresStatements(context.schema);
-    const query = async <T = Row>(statement: PostgresStatement) => await context.queryRunner
+    const query = async <T = Row>(statement: SnapshotStatement) => await context.queryRunner
         .query(statement.query, statement.parameters) as T[];
 
     const [{ version }] = await query<{ version: number }>(statements.version);
@@ -230,20 +222,14 @@ export const readPostgresSnapshot: SnapshotReader = async (context) => {
         throw SchemaSnapshotError.notReadable('column', `postgres ${version} has no generated columns (pg_attribute.attgenerated): postgres 12 or later is needed`);
     }
 
-    const unread = await query(statements.unread);
-
-    if (unread.length > 0) {
-        const names = unread.map((row) => `${row.kind} ${row.name}`).join(', ');
-
-        throw SchemaSnapshotError.notReadable(unread[0].kind as string, `the schema holds objects the snapshot does not read: ${names}`);
-    }
+    assertNothingUnread(await query(statements.unread));
 
     const relations = await query<RelationRow>(statements.relations);
     // a partition goes with an excluded ancestor
     const excluded = new Set(relations
-        .filter((row) => [row.name, ...row.ancestors].some((name) => isExcluded(context, name)))
+        .filter((row) => [row.name, ...row.ancestors].some((name) => context.isExcluded(name)))
         .map((row) => row.name));
-    const kept = (table: string | null) => table === null || (!excluded.has(table) && !isExcluded(context, table));
+    const kept = (table: string | null) => table === null || (!excluded.has(table) && !context.isExcluded(table));
     const objects: SchemaSnapshotObject[] = [];
     const add = (kind: SchemaSnapshotObject['kind'], rows: Row[]) => {
         for (const row of rows) {
@@ -252,7 +238,7 @@ export const readPostgresSnapshot: SnapshotReader = async (context) => {
                     kind,
                     table: row.table ?? null,
                     name: row.name as string,
-                    definition: join(row.definition, STATES[row.state ?? '']),
+                    definition: joinParts(row.definition, STATES[row.state ?? '']),
                 });
             }
         }

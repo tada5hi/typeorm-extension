@@ -87,8 +87,11 @@ describe('database/schema/snapshot', () => {
         await getSchemaSnapshot(optionsOf(databaseFile()), { ignoreTables: ['legacy'] });
         await getSchemaSnapshot(optionsOf(databaseFile(), { migrationsTableName: 'm', metadataTableName: 'meta' }));
 
-        expect(contexts.map(({ schema, excluded }) => ({ schema, excluded: [...excluded].sort() }))).toEqual([
-            { schema: 'main', excluded: ['legacy', 'migrations', 'typeorm_metadata'] },
+        const names = ['legacy', 'LEGACY', 'migrations', 'typeorm_metadata', 'm', 'meta', 'other'];
+
+        expect(contexts.map(({ schema, isExcluded }) => ({ schema, excluded: names.filter(isExcluded) }))).toEqual([
+            // sqlite compares names case-insensitively
+            { schema: 'main', excluded: ['legacy', 'LEGACY', 'migrations', 'typeorm_metadata'] },
             { schema: 'main', excluded: ['m', 'meta'] },
         ]);
     });
@@ -193,6 +196,125 @@ describe('database/schema/snapshot', () => {
             'SELECT set_config(\'search_path\', quote_ident($1), false)',
             'SELECT set_config(\'search_path\', $1, false)',
         ]);
+    });
+
+    it('reads the current schema once and pins it without a configured one', async () => {
+        const statements: [string, unknown[] | undefined][] = [];
+        const queryRunner = {
+            connection: { options: { type: 'postgres' } },
+            async query(sql: string, parameters?: unknown[]) {
+                statements.push([sql, parameters]);
+
+                if (sql === 'SHOW search_path') {
+                    return [{ search_path: 'public' }];
+                }
+
+                return sql.startsWith('SELECT current_schema()') ? [{ schema: 'other' }] : [];
+            },
+        } as unknown as QueryRunner;
+        const dataSource = new DataSource({ type: 'postgres' });
+
+        Object.defineProperty(dataSource, 'isInitialized', { value: true });
+
+        const contexts = register('postgres');
+
+        await getSchemaSnapshot(dataSource, { queryRunner });
+
+        expect(contexts[0].schema).toBe('other');
+        expect(statements).toEqual([
+            ['SELECT current_schema() AS "schema"', undefined],
+            ['SHOW search_path', undefined],
+            ['SELECT set_config(\'search_path\', quote_ident($1), false)', ['other']],
+            ['SELECT set_config(\'search_path\', $1, false)', ['public']],
+        ]);
+    });
+
+    it('refuses a postgres session without a current schema before pinning', async () => {
+        const statements: string[] = [];
+        const queryRunner = {
+            connection: { options: { type: 'postgres' } },
+            async query(sql: string) {
+                statements.push(sql);
+
+                return [{ schema: null }];
+            },
+        } as unknown as QueryRunner;
+        const dataSource = new DataSource({ type: 'postgres' });
+
+        Object.defineProperty(dataSource, 'isInitialized', { value: true });
+        register('postgres');
+
+        await expect(getSchemaSnapshot(dataSource, { queryRunner })).rejects.toThrow('has no current schema');
+        expect(statements).toEqual(['SELECT current_schema() AS "schema"']);
+    });
+
+    it('refuses overlapping reads on one postgres runner and restores the path once', async () => {
+        const { promise: paused, resolve: resume } = Promise.withResolvers<void>();
+        const runnerOf = (statements: [string, unknown[] | undefined][]) => ({
+            connection: { options: { type: 'postgres', schema: 'app' } },
+            async query(sql: string, parameters?: unknown[]) {
+                statements.push([sql, parameters]);
+
+                return sql === 'SHOW search_path' ? [{ search_path: 'public' }] : [];
+            },
+        } as unknown as QueryRunner);
+        const statements: [string, unknown[] | undefined][] = [];
+        const queryRunner = runnerOf(statements);
+        const dataSource = new DataSource({ type: 'postgres', schema: 'app' });
+
+        Object.defineProperty(dataSource, 'isInitialized', { value: true });
+
+        let reads = 0;
+
+        register('postgres', async () => {
+            reads++;
+
+            if (reads === 1) {
+                await paused;
+            }
+
+            return [];
+        });
+
+        const first = getSchemaSnapshot(dataSource, { queryRunner });
+
+        await expect(getSchemaSnapshot(dataSource, { queryRunner })).rejects.toThrow(SchemaSnapshotError);
+        // another runner is not blocked
+        expect(await getSchemaSnapshot(dataSource, { queryRunner: runnerOf([]) })).toEqual({ objects: [] });
+
+        resume();
+
+        expect(await first).toEqual({ objects: [] });
+        // the path is restored once, to the value before the pin
+        expect(statements.filter(([sql]) => sql === 'SELECT set_config(\'search_path\', $1, false)'))
+            .toEqual([['SELECT set_config(\'search_path\', $1, false)', ['public']]]);
+    });
+
+    it('frees the runner after a failing read', async () => {
+        const queryRunner = {
+            connection: { options: { type: 'postgres', schema: 'app' } },
+            async query(sql: string) {
+                return sql === 'SHOW search_path' ? [{ search_path: 'public' }] : [];
+            },
+        } as unknown as QueryRunner;
+        const dataSource = new DataSource({ type: 'postgres', schema: 'app' });
+
+        Object.defineProperty(dataSource, 'isInitialized', { value: true });
+
+        let reads = 0;
+
+        register('postgres', async () => {
+            reads++;
+
+            if (reads === 1) {
+                throw new Error('read failed');
+            }
+
+            return [];
+        });
+
+        await expect(getSchemaSnapshot(dataSource, { queryRunner })).rejects.toThrow('read failed');
+        expect(await getSchemaSnapshot(dataSource, { queryRunner })).toEqual({ objects: [] });
     });
 
     it('leaves the text of a comment as written', async () => {

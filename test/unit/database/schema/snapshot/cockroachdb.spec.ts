@@ -7,10 +7,11 @@ import {
     buildCockroachTriggerStatements,
     quoteCockroachIdentifier,
 } from '../../../../../src/database/schema/snapshot/cockroachdb/statements';
-import type { CockroachStatements } from '../../../../../src/database/schema/snapshot/cockroachdb/types';
 import { READERS } from '../../../../../src/database/schema/snapshot/readers';
 
 type Row = Record<string, unknown>;
+
+type CockroachStatements = ReturnType<typeof buildCockroachStatements>;
 
 type Recorded = Partial<Record<keyof CockroachStatements, Row[]>> & {
     /**
@@ -106,7 +107,7 @@ function read(recorded: Recorded, log?: string[]) {
     return readCockroachSnapshot({
         queryRunner: createQueryRunner(recorded, log),
         schema: 'app',
-        excluded: new Set(['legacy']),
+        isExcluded: (table) => table === 'legacy',
     });
 }
 

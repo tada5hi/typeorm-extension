@@ -1,6 +1,11 @@
 import { SchemaSnapshotError } from '../../../../errors/schema-snapshot';
-import { collapseWhitespace, isExcluded, splitElements } from '../normalize';
-import { decodeSnapshotName, tokenizeSnapshotExpression } from '../tokens';
+import {
+    findParenthesized,
+    readTokens,
+    splitElements,
+    textOf,
+} from '../normalize';
+import { decodeSnapshotName } from '../tokens';
 import type {
     SchemaSnapshotObject,
     SchemaSnapshotObjectKind,
@@ -26,13 +31,7 @@ const CONSTRAINT_START = /^(?:CONSTRAINT|PRIMARY|UNIQUE|CHECK|FOREIGN)$/i;
  * The tokens of a definition, a comment replaced by a space: comments never count.
  */
 function tokensOf(text: string, kind: SchemaSnapshotObjectKind): SnapshotToken[] {
-    const tokens = tokenizeSnapshotExpression(text, 'better-sqlite3');
-
-    if (!tokens) {
-        throw SchemaSnapshotError.notReadable(kind, `the quoting of the definition can not be read for sure: ${text}`);
-    }
-
-    return tokens.map((token) => (token.kind === 'comment' ? { kind: 'other', text: ' ' } : token));
+    return readTokens(text, 'better-sqlite3', kind).map((token) => (token.kind === 'comment' ? { kind: 'other', text: ' ' } : token));
 }
 
 /**
@@ -42,10 +41,6 @@ function nameOf(token: SnapshotToken): string {
     return token.kind === 'literal' ? token.text.slice(1, -1).replaceAll('\'\'', '\'') : decodeSnapshotName(token);
 }
 
-function textOf(tokens: SnapshotToken[]): string {
-    return collapseWhitespace(tokens.map((token) => token.text).join(''), 'better-sqlite3');
-}
-
 /**
  * The first token which is not whitespace, and the tokens after it.
  */
@@ -53,23 +48,6 @@ function shift(tokens: SnapshotToken[]): [SnapshotToken | undefined, SnapshotTok
     const index = tokens.findIndex((token) => token.kind !== 'other' || !/^\s$/.test(token.text));
 
     return index === -1 ? [undefined, []] : [tokens[index], tokens.slice(index + 1)];
-}
-
-/**
- * The index of the parenthesis closing the one at `open`, or -1.
- */
-function closingOf(tokens: SnapshotToken[], open: number): number {
-    let depth = 0;
-
-    for (let i = open; i < tokens.length; i++) {
-        if (tokens[i].kind === 'other' && tokens[i].text === '(') {
-            depth++;
-        } else if (tokens[i].kind === 'other' && tokens[i].text === ')' && --depth === 0) {
-            return i;
-        }
-    }
-
-    return -1;
 }
 
 /**
@@ -88,12 +66,11 @@ async function readTable(context: SnapshotReadContext, row: ObjectRow): Promise<
             kind: 'table',
             table: null,
             name: row.name,
-            definition: textOf(tokens),
+            definition: textOf(tokens, 'better-sqlite3'),
         }];
     }
 
-    const open = tokens.findIndex((token) => token.kind === 'other' && token.text === '(');
-    const close = open === -1 ? -1 : closingOf(tokens, open);
+    const [open, close] = findParenthesized(tokens);
 
     if (close === -1) {
         throw SchemaSnapshotError.notReadable('table', `the column list of ${row.name} can not be found: ${row.sql}`);
@@ -103,7 +80,7 @@ async function readTable(context: SnapshotReadContext, row: ObjectRow): Promise<
         kind: 'table',
         table: null,
         name: row.name,
-        definition: textOf(tokens.slice(close + 1)),
+        definition: textOf(tokens.slice(close + 1), 'better-sqlite3'),
     }];
     const names: string[] = [];
     const body = tokens.slice(open + 1, close).map((token) => token.text).join('');
@@ -118,7 +95,7 @@ async function readTable(context: SnapshotReadContext, row: ObjectRow): Promise<
                 kind: 'constraint',
                 table: row.name,
                 name: name ? decodeSnapshotName(name) : '#',
-                definition: name ? textOf(after) : textOf([head, ...rest]),
+                definition: name ? textOf(after, 'better-sqlite3') : textOf([head, ...rest], 'better-sqlite3'),
             });
         } else {
             names.push(nameOf(head));
@@ -126,7 +103,7 @@ async function readTable(context: SnapshotReadContext, row: ObjectRow): Promise<
                 kind: 'column',
                 table: row.name,
                 name: names.at(-1) as string,
-                definition: textOf(rest),
+                definition: textOf(rest, 'better-sqlite3'),
             });
         }
     }
@@ -167,7 +144,7 @@ export const readSqliteSnapshot: SnapshotReader = async (context) => {
         const kind = row.type as SchemaSnapshotObjectKind;
 
         // an index or trigger belongs to its table; a view stands for itself
-        if (!isExcluded(context, kind === 'index' || kind === 'trigger' ? row.table : row.name)) {
+        if (!context.isExcluded(kind === 'index' || kind === 'trigger' ? row.table : row.name)) {
             if (kind === 'table') {
                 objects.push(...await readTable(context, row));
             } else {
@@ -175,7 +152,7 @@ export const readSqliteSnapshot: SnapshotReader = async (context) => {
                     kind,
                     table: kind === 'view' ? null : row.table,
                     name: row.name,
-                    definition: textOf(tokensOf(row.sql, kind)),
+                    definition: textOf(tokensOf(row.sql, kind), 'better-sqlite3'),
                 });
             }
         }

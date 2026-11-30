@@ -41,7 +41,7 @@ function read(recorded: Recorded, log: string[] = []) {
     return readOracleSnapshot({
         queryRunner: createQueryRunner(recorded, log),
         schema: 'TEX',
-        excluded: new Set(['LEGACY']),
+        isExcluded: (table) => table === 'LEGACY',
     });
 }
 

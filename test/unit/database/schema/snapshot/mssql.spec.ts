@@ -42,7 +42,7 @@ function read(recorded: Recorded, version = 16, log: string[] = []) {
     return readMssqlSnapshot({
         queryRunner: createQueryRunner(recorded, version, log),
         schema: 'app',
-        excluded: new Set(['legacy']),
+        isExcluded: (table) => table === 'legacy',
     });
 }
 

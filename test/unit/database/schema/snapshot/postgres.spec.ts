@@ -3,8 +3,9 @@ import { describe, expect, it } from 'vitest';
 import { SchemaSnapshotError } from '../../../../../src';
 import { readPostgresSnapshot } from '../../../../../src/database/schema/snapshot/postgres/module';
 import { buildPostgresStatements } from '../../../../../src/database/schema/snapshot/postgres/statements';
-import type { PostgresStatements } from '../../../../../src/database/schema/snapshot/postgres/types';
 import { READERS } from '../../../../../src/database/schema/snapshot/readers';
+
+type PostgresStatements = ReturnType<typeof buildPostgresStatements>;
 
 type Rows = Partial<Record<keyof PostgresStatements, Record<string, unknown>[]>>;
 
@@ -117,7 +118,7 @@ function read(rows: Rows, version?: number) {
     return readPostgresSnapshot({
         queryRunner: createQueryRunner(rows, version),
         schema: 'app',
-        excluded: new Set(['legacy']),
+        isExcluded: (table) => table === 'legacy',
     });
 }
 

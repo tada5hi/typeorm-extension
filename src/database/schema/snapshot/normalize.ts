@@ -1,7 +1,7 @@
 import type { DataSourceOptions } from 'typeorm';
 import { SchemaSnapshotError } from '../../../errors/schema-snapshot';
 import { tokenizeSnapshotExpression } from './tokens';
-import type { SchemaSnapshotObject, SnapshotReadContext  } from './types';
+import type { SchemaSnapshotObject, SnapshotToken } from './types';
 
 /**
  * Collapse every whitespace run outside literals, quoted identifiers and comments to one
@@ -79,21 +79,91 @@ function foldAscii(name: string): string {
 }
 
 /**
- * Whether a table is left out of the snapshot (migrations, metadata or `ignoreTables`), with
- * every object belonging to it. On better-sqlite3, whose names are case-insensitive, the name is
- * compared the way sqlite does (`ON LEGACY` names the table `legacy`); elsewhere exactly.
+ * The predicate telling whether a table is left out of the snapshot (migrations, metadata or
+ * `ignoreTables`), with every object belonging to it. On better-sqlite3, whose names are
+ * case-insensitive, a name is compared the way sqlite does (`ON LEGACY` names the table
+ * `legacy`); elsewhere exactly.
  */
-export function isExcluded(context: Pick<SnapshotReadContext, 'queryRunner' | 'excluded'>, table: string): boolean {
-    if (context.queryRunner.connection.options.type !== 'better-sqlite3') {
-        return context.excluded.has(table);
+export function buildExcludedPredicate(names: string[], type: DataSourceOptions['type']): (table: string) => boolean {
+    if (type !== 'better-sqlite3') {
+        const excluded = new Set(names);
+
+        return (table) => excluded.has(table);
     }
 
-    const folded = foldAscii(table);
+    const excluded = new Set(names.map(foldAscii));
 
-    return [...context.excluded].some((name) => foldAscii(name) === folded);
+    return (table) => excluded.has(foldAscii(table));
 }
 
-function compareText(a: string, b: string): number {
+/**
+ * The tokens of a definition.
+ *
+ * @throws SchemaSnapshotError (for the object kind) when its quoting can not be read for sure.
+ */
+export function readTokens(text: string, type: DataSourceOptions['type'], kind: string): SnapshotToken[] {
+    const tokens = tokenizeSnapshotExpression(text, type);
+
+    if (!tokens) {
+        throw SchemaSnapshotError.notReadable(kind, `the quoting of the definition can not be read for sure: ${text}`);
+    }
+
+    return tokens;
+}
+
+/**
+ * The index of the first opening parenthesis and of the one closing it; the second is -1 when
+ * none does (or there is no opening one).
+ */
+export function findParenthesized(tokens: SnapshotToken[]): [number, number] {
+    const open = tokens.findIndex((token) => token.kind === 'other' && token.text === '(');
+    let depth = 0;
+
+    for (let i = open; open !== -1 && i < tokens.length; i++) {
+        if (tokens[i].kind === 'other' && tokens[i].text === '(') {
+            depth++;
+        } else if (tokens[i].kind === 'other' && tokens[i].text === ')' && --depth === 0) {
+            return [open, i];
+        }
+    }
+
+    return [open, -1];
+}
+
+/**
+ * The text of tokens, its whitespace collapsed (see `collapseWhitespace`), or only trimmed.
+ */
+export function textOf(tokens: SnapshotToken[], type: DataSourceOptions['type'], collapse = true): string {
+    const text = tokens.map((token) => token.text).join('');
+
+    return collapse ? collapseWhitespace(text, type) : text.trim();
+}
+
+/**
+ * The parts which apply, joined by a space.
+ */
+export function joinParts(...parts: (string | false | null | undefined)[]): string {
+    return parts.filter((part) => !!part).join(' ');
+}
+
+/**
+ * Refuse a schema (or database) holding objects of a kind the reader does not read, each row
+ * naming its `kind` and `name`.
+ */
+export function assertNothingUnread(rows: Record<string, unknown>[], scope = 'schema'): void {
+    if (rows.length === 0) {
+        return;
+    }
+
+    const names = rows.map((row) => `${row.kind} ${row.name}`).join(', ');
+
+    throw SchemaSnapshotError.notReadable(String(rows[0].kind), `the ${scope} holds objects the snapshot does not read: ${names}`);
+}
+
+/**
+ * A code point order of two texts, independent of the locale.
+ */
+export function compareText(a: string, b: string): number {
     if (a < b) {
         return -1;
     }

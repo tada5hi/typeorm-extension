@@ -80,7 +80,7 @@ function read(recorded: Recorded, log?: string[]) {
     return readMysqlSnapshot({
         queryRunner: createQueryRunner(recorded, log),
         schema: 'app',
-        excluded: new Set(['legacy']),
+        isExcluded: (table) => table === 'legacy',
     });
 }
 

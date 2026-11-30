@@ -1,4 +1,4 @@
-import type { MssqlStatement } from './types';
+import type { SnapshotStatement } from '../types';
 
 /**
  * The id of the target schema, bound as `@0`.
@@ -220,7 +220,7 @@ const COMMENTS = 'SELECT CASE WHEN o.type IN (\'U\', \'V\') THEN o.name ELSE OBJ
  * to the target schema (but the version itself).
  */
 export function buildMssqlStatements(schema: string, version: number) {
-    const bound = (query: string): MssqlStatement => ({ query, parameters: [schema] });
+    const bound = (query: string): SnapshotStatement => ({ query, parameters: [schema] });
 
     return {
         unread: bound(UNREAD),
@@ -235,4 +235,4 @@ export function buildMssqlStatements(schema: string, version: number) {
     };
 }
 
-export const MSSQL_VERSION_STATEMENT: MssqlStatement = { query: VERSION, parameters: [] };
+export const MSSQL_VERSION_STATEMENT: SnapshotStatement = { query: VERSION, parameters: [] };

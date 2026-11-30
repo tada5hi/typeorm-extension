@@ -1,6 +1,12 @@
 import { SchemaSnapshotError } from '../../../../errors/schema-snapshot';
-import { isExcluded, splitElements } from '../normalize';
-import type { PostgresStatement } from '../postgres/types';
+import {
+    assertNothingUnread,
+    findParenthesized,
+    joinParts,
+    readTokens,
+    splitElements,
+    textOf,
+} from '../normalize';
 import { stripSnapshotOwnQualifier } from '../qualifier';
 import { decodeSnapshotName, tokenizeSnapshotExpression } from '../tokens';
 import type {
@@ -8,6 +14,7 @@ import type {
     SchemaSnapshotObjectKind,
     SnapshotReadContext,
     SnapshotReader,
+    SnapshotStatement,
     SnapshotToken,
 } from '../types';
 import { buildCockroachStatements, buildCockroachTriggerStatements } from './statements';
@@ -26,40 +33,8 @@ type Session = {
  */
 const IMPLICIT_ROWID = 'INT8 NOT VISIBLE NOT NULL DEFAULT unique_rowid()';
 
-function tokensOf(text: string, kind: SchemaSnapshotObjectKind): SnapshotToken[] {
-    const tokens = tokenizeSnapshotExpression(text, 'cockroachdb');
-
-    if (!tokens) {
-        throw SchemaSnapshotError.notReadable(kind, `the quoting of the definition can not be read for sure: ${text}`);
-    }
-
-    return tokens;
-}
-
-function textOf(tokens: SnapshotToken[]): string {
-    return tokens.map((token) => token.text).join('').trim();
-}
-
 function isName(token: SnapshotToken | undefined): boolean {
     return token?.kind === 'word' || token?.kind === 'identifier';
-}
-
-/**
- * The index of the first opening parenthesis and of the one closing it (-1 when none does).
- */
-function closingOf(tokens: SnapshotToken[]): [number, number] {
-    const open = tokens.findIndex((token) => token.text === '(');
-    let depth = 0;
-
-    for (let i = open; open !== -1 && i < tokens.length; i++) {
-        if (tokens[i].text === '(') {
-            depth++;
-        } else if (tokens[i].text === ')' && --depth === 0) {
-            return [open, i];
-        }
-    }
-
-    return [open, -1];
 }
 
 /**
@@ -70,7 +45,7 @@ function closingOf(tokens: SnapshotToken[]): [number, number] {
 function statementOf(text: string, kind: SchemaSnapshotObjectKind): SnapshotToken[] {
     const statements: SnapshotToken[][] = [[]];
 
-    for (const token of tokensOf(text, kind)) {
+    for (const token of readTokens(text, 'cockroachdb', kind)) {
         if (token.text === ';') {
             statements.push([]);
         } else {
@@ -79,8 +54,8 @@ function statementOf(text: string, kind: SchemaSnapshotObjectKind): SnapshotToke
     }
 
     for (const appended of statements.slice(1)) {
-        if (textOf(appended) && !/^COMMENT\s+ON\s/.test(textOf(appended))) {
-            throw SchemaSnapshotError.notReadable(kind, `a statement the snapshot does not read is part of the definition: ${textOf(appended)}`);
+        if (textOf(appended, 'cockroachdb', false) && !/^COMMENT\s+ON\s/.test(textOf(appended, 'cockroachdb', false))) {
+            throw SchemaSnapshotError.notReadable(kind, `a statement the snapshot does not read is part of the definition: ${textOf(appended, 'cockroachdb', false)}`);
         }
     }
 
@@ -113,7 +88,7 @@ function unqualify(tokens: SnapshotToken[], database: string, schema: string): s
             return body[1] + nested(body[2]) + body[1];
         }
 
-        if (token.kind === 'literal' && token.text.startsWith('\'') && textOf(tokens.slice(i + 1, i + 4)) === '::REGCLASS') {
+        if (token.kind === 'literal' && token.text.startsWith('\'') && textOf(tokens.slice(i + 1, i + 4), 'cockroachdb', false) === '::REGCLASS') {
             return `'${nested(token.text.slice(1, -1).replaceAll('\'\'', '\'')).replaceAll('\'', '\'\'')}'`;
         }
 
@@ -129,20 +104,20 @@ function unqualify(tokens: SnapshotToken[], database: string, schema: string): s
  * names must match those the catalogue reports, else the text is refused rather than misread.
  */
 function tableOf(name: string, tokens: SnapshotToken[], reported: string[]): SchemaSnapshotObject[] {
-    const [open, close] = closingOf(tokens);
+    const [open, close] = findParenthesized(tokens);
 
     if (close === -1) {
-        throw SchemaSnapshotError.notReadable('table', `the column list of ${name} can not be found: ${textOf(tokens)}`);
+        throw SchemaSnapshotError.notReadable('table', `the column list of ${name} can not be found: ${textOf(tokens, 'cockroachdb', false)}`);
     }
 
     const families: string[] = [];
     const objects: SchemaSnapshotObject[] = [];
 
-    for (const element of splitElements(textOf(tokens.slice(open + 1, close)), 'cockroachdb')) {
-        const parts = tokensOf(element, 'table');
+    for (const element of splitElements(textOf(tokens.slice(open + 1, close), 'cockroachdb', false), 'cockroachdb')) {
+        const parts = readTokens(element, 'cockroachdb', 'table');
         // the printer writes keywords in upper case and quotes a name which is not lower case
         const keywords = parts.findIndex((token) => !/^(?:[A-Z]+|\s)$/.test(token.text));
-        const head = textOf(parts.slice(0, keywords));
+        const head = textOf(parts.slice(0, keywords), 'cockroachdb', false);
         const key = head.split(/\s+/).at(-1);
 
         if (!head) {
@@ -150,7 +125,7 @@ function tableOf(name: string, tokens: SnapshotToken[], reported: string[]): Sch
                 kind: 'column',
                 table: name,
                 name: decodeSnapshotName(parts[0]),
-                definition: textOf(parts.slice(1)),
+                definition: textOf(parts.slice(1), 'cockroachdb', false),
             });
         } else if (key === 'FAMILY') {
             families.push(element);
@@ -170,12 +145,12 @@ function tableOf(name: string, tokens: SnapshotToken[], reported: string[]): Sch
     const read = columns.map((column) => column.name).sort().join('\0');
 
     if (read !== [...reported].sort().join('\0')) {
-        throw SchemaSnapshotError.notReadable('column', `the columns of ${name} can not be told apart in its definition: ${textOf(tokens)}`);
+        throw SchemaSnapshotError.notReadable('column', `the columns of ${name} can not be told apart in its definition: ${textOf(tokens, 'cockroachdb', false)}`);
     }
 
     // CONSTRAINT <name> PRIMARY KEY (<column> ASC) on the implicit column
     const implicit = objects.flatMap((object) => {
-        const parts = object.kind === 'constraint' ? tokensOf(object.definition, 'constraint').filter((token) => token.text.trim()) : [];
+        const parts = object.kind === 'constraint' ? readTokens(object.definition, 'cockroachdb', 'constraint').filter((token) => token.text.trim()) : [];
         const shape = parts.map((token, i) => (i === 1 || i === 5 ? '?' : token.text)).join(' ');
         const column = shape === 'CONSTRAINT ? PRIMARY KEY ( ? ASC )' ?
             columns.find((candidate) => candidate.name === decodeSnapshotName(parts[5]) && candidate.definition === IMPLICIT_ROWID) :
@@ -192,7 +167,7 @@ function tableOf(name: string, tokens: SnapshotToken[], reported: string[]): Sch
             // a renamed implicit key column: `ALTER TABLE t RENAME COLUMN rowid TO x` is no fresh `t`
             definition: [
                 ...families,
-                textOf(tokens.slice(close + 1)),
+                textOf(tokens.slice(close + 1), 'cockroachdb', false),
                 implicit.length > 0 && implicit[1].name !== 'rowid' && `IMPLICIT KEY ${implicit[1].name}`,
             ].filter((part) => part).join(', '),
         },
@@ -217,7 +192,7 @@ async function readTriggers(
 
     try {
         for (const row of await query(trigger.list)) {
-            const [token, ...rest] = tokensOf(row.name as string, 'trigger');
+            const [token, ...rest] = readTokens(row.name as string, 'cockroachdb', 'trigger');
 
             if (rest.length > 0 || !isName(token) || token.kind === 'identifier') {
                 throw SchemaSnapshotError.notReadable('trigger', `cockroachdb ${version} can not show the trigger ${row.name} on ${table}`);
@@ -229,7 +204,7 @@ async function readTriggers(
                 kind: 'trigger',
                 table,
                 name: decodeSnapshotName(token),
-                definition: [definitionOf(statement as string), !row.enabled && 'DISABLE'].filter((part) => part).join(' '),
+                definition: joinParts(definitionOf(statement as string), !row.enabled && 'DISABLE'),
             });
         }
     } catch (error) {
@@ -257,15 +232,15 @@ async function readTriggers(
  * - comments, named like those of postgres: `table`, `column.<name>`, `index.<name>`,
  *   `constraint.<name>` on their table, `type.<name>` on none.
  *
- * The catalogue qualifies names with the database and schema: the own database is removed here,
- * the frame strips the own schema (inside a routine body or a `REGCLASS` literal this reader
- * strips both). A comment on another object kind refuses the snapshot. Everything of an
+ * The catalogue prints canonical whitespace, so text is only trimmed. It qualifies names with
+ * the database and schema: the own database is removed here, the frame strips the own schema
+ * (inside a routine body or a `REGCLASS` literal this reader strips both). A comment on another object kind refuses the snapshot. Everything of an
  * excluded table goes with it, a sequence it owns too.
  */
 export const readCockroachSnapshot: SnapshotReader = async (context: SnapshotReadContext) => {
     const statements = buildCockroachStatements(context.schema);
     let version = 'unknown';
-    const query = async (statement: PostgresStatement | string) => {
+    const query = async (statement: SnapshotStatement | string) => {
         try {
             return (typeof statement === 'string' ?
                 await context.queryRunner.query(statement) :
@@ -286,15 +261,9 @@ export const readCockroachSnapshot: SnapshotReader = async (context: SnapshotRea
 
     version = session.version;
 
-    const unread = await query(statements.unread);
+    assertNothingUnread(await query(statements.unread));
 
-    if (unread.length > 0) {
-        const names = unread.map((row) => `${row.kind} ${row.name}`).join(', ');
-
-        throw SchemaSnapshotError.notReadable(unread[0].kind as string, `the schema holds objects the snapshot does not read: ${names}`);
-    }
-
-    const kept = (table: string | null) => table === null || !isExcluded(context, table);
+    const kept = (table: string | null) => table === null || !context.isExcluded(table);
     const definitionOf = (text: string, kind: SchemaSnapshotObjectKind) => unqualify(statementOf(text, kind), session.database, context.schema);
     const columns = await query(statements.columns);
     const owners = new Map((await query(statements.owners)).map((row) => [row.name, row]));
@@ -311,7 +280,7 @@ export const readCockroachSnapshot: SnapshotReader = async (context: SnapshotRea
 
         if (row.type === 'table' && kept(name)) {
             tables.push(name);
-            objects.push(...tableOf(name, tokensOf(definitionOf(row.statement as string, 'table'), 'table'), columns
+            objects.push(...tableOf(name, readTokens(definitionOf(row.statement as string, 'table'), 'cockroachdb', 'table'), columns
                 .filter((column) => column.table === name)
                 .map((column) => column.name as string)));
         } else if (row.type !== 'table' && kept(name) && kept(owner?.table ?? null)) {
@@ -321,7 +290,7 @@ export const readCockroachSnapshot: SnapshotReader = async (context: SnapshotRea
                 kind,
                 table: null,
                 name,
-                definition: [definitionOf(row.statement as string, kind), owner && `OWNED BY ${owner.owner}`].filter((part) => part).join(' '),
+                definition: joinParts(definitionOf(row.statement as string, kind), owner && `OWNED BY ${owner.owner}`),
             });
         }
     }
@@ -337,12 +306,12 @@ export const readCockroachSnapshot: SnapshotReader = async (context: SnapshotRea
 
     for (const row of await query(statements.routines)) {
         const tokens = statementOf(row.statement as string, 'routine');
-        const [open, close] = closingOf(tokens);
+        const [open, close] = findParenthesized(tokens);
 
         objects.push({
             kind: 'routine',
             table: null,
-            name: `${row.name}(${textOf(tokens.slice(open + 1, close))})`,
+            name: `${row.name}(${textOf(tokens.slice(open + 1, close), 'cockroachdb', false)})`,
             definition: unqualify(tokens, session.database, context.schema),
         });
     }

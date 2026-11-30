@@ -1,5 +1,4 @@
-import type { PostgresStatement } from '../postgres/types';
-import type { CockroachStatements } from './types';
+import type { SnapshotStatement } from '../types';
 
 /**
  * The oid of the target schema, bound as `$1`.
@@ -85,12 +84,13 @@ const COMMENTS = [
  * The catalogue statements of the cockroachdb reader, each bound to the target schema (but the
  * session and the unread check, which belong to the database).
  */
-export function buildCockroachStatements(schema: string): CockroachStatements {
-    const bound = (query: string): PostgresStatement => ({ query, parameters: [schema] });
+export function buildCockroachStatements(schema: string) {
+    const bound = (query: string): SnapshotStatement => ({ query, parameters: [schema] });
+    const unbound = (query: string): SnapshotStatement => ({ query, parameters: [] });
 
     return {
-        session: { query: SESSION, parameters: [] },
-        unread: { query: UNREAD, parameters: [] },
+        session: unbound(SESSION),
+        unread: unbound(UNREAD),
         relations: bound(RELATIONS),
         columns: bound(COLUMNS),
         owners: bound(OWNERS),
