@@ -1,5 +1,5 @@
 import type { DataSource, QueryRunner } from 'typeorm';
-import { MigrationExecutor } from 'typeorm';
+import { MigrationExecutor as BaseMigrationExecutor } from 'typeorm';
 import { MigrationPlanError } from '../../../errors';
 import { withDatabaseLock } from '../../lock';
 import { useInitializedDataSource } from '../utils';
@@ -10,7 +10,7 @@ import type { MigrationRunOptions } from './types';
  * typeorm keeps createMigrationsTableIfNotExist protected, and no public method
  * creates the table without doing more.
  */
-export class RunMigrationExecutor extends MigrationExecutor {
+export class MigrationExecutor extends BaseMigrationExecutor {
     async createMigrationsTable(queryRunner: QueryRunner): Promise<void> {
         await this.createMigrationsTableIfNotExist(queryRunner);
     }

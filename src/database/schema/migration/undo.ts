@@ -1,7 +1,7 @@
 import type { DataSource, Migration, QueryRunner } from 'typeorm';
 import { TypeORMError } from 'typeorm';
 import { MigrationPlanError } from '../../../errors';
-import { RunMigrationExecutor, withMigrationRunner } from './execution';
+import { MigrationExecutor, withMigrationRunner } from './execution';
 import { scanMigrationSource } from './source';
 import type { MigrationUndoOptions } from './types';
 
@@ -11,7 +11,7 @@ async function execute(
     options: MigrationUndoOptions,
 ): Promise<Migration | undefined> {
     const source = await scanMigrationSource(dataSource, options);
-    const executor = new RunMigrationExecutor(dataSource, queryRunner);
+    const executor = new MigrationExecutor(dataSource, queryRunner);
 
     // newest first, by id; a missing table reads as empty and is not created
     const executed = await executor.getExecutedMigrations();

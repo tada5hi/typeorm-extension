@@ -1,6 +1,6 @@
 import type { DataSource, Migration, QueryRunner } from 'typeorm';
 import { ForbiddenTransactionModeOverrideError, InstanceChecker } from 'typeorm';
-import { RunMigrationExecutor, withMigrationRunner, withTransaction } from './execution';
+import { MigrationExecutor, withMigrationRunner, withTransaction } from './execution';
 import { isMigrationPlanEmpty, planDatabaseMigrations } from './plan';
 import type { MigrationRunOptions } from './types';
 
@@ -48,7 +48,7 @@ async function execute(
         }
     }
 
-    const executor = new RunMigrationExecutor(dataSource, queryRunner);
+    const executor = new MigrationExecutor(dataSource, queryRunner);
 
     // Like executePendingMigrations: both tables exist before any transaction starts.
     await executor.createMigrationsTable(queryRunner);

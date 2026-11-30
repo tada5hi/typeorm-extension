@@ -1,8 +1,7 @@
 import type { DataSource, Migration, QueryRunner } from 'typeorm';
-import { MigrationExecutor } from 'typeorm';
 import { MigrationPlanError } from '../../../errors';
 import { isMigrationBaselineClass } from './baseline';
-import { useMigrationDataSource } from './execution';
+import { MigrationExecutor, useMigrationDataSource } from './execution';
 import { scanMigrationSource } from './source';
 import { listUserTableNames } from './tables';
 import type { MigrationPlan, MigrationPlanOptions } from './types';
