@@ -1,0 +1,407 @@
+import type { QueryRunner } from 'typeorm';
+import { DataSource, EntitySchema } from 'typeorm';
+import { describe, expect, it } from 'vitest';
+import type { SchemaSnapshot, SchemaSnapshotOptions } from '../../../../../src';
+import {
+    SchemaSnapshotError,
+    compareSchemaSnapshots,
+    getSchemaSnapshot,
+} from '../../../../../src';
+import { readSqliteSnapshot } from '../../../../../src/database/schema/snapshot/sqlite/module';
+import { SQLITE_COLUMNS } from '../../../../../src/database/schema/snapshot/sqlite/statements';
+
+async function withDatabase<T>(statements: string[], fn: (dataSource: DataSource) => Promise<T>): Promise<T> {
+    const dataSource = new DataSource({ type: 'better-sqlite3', database: ':memory:' });
+
+    await dataSource.initialize();
+
+    try {
+        for (const statement of statements) {
+            await dataSource.query(statement);
+        }
+
+        return await fn(dataSource);
+    } finally {
+        await dataSource.destroy();
+    }
+}
+
+function snapshot(statements: string[], options?: SchemaSnapshotOptions): Promise<SchemaSnapshot> {
+    return withDatabase(statements, (dataSource) => getSchemaSnapshot(dataSource, options));
+}
+
+async function differences(expected: string[], actual: string[]) {
+    return compareSchemaSnapshots(await snapshot(expected), await snapshot(actual));
+}
+
+function keys(value: SchemaSnapshot): string[] {
+    return value.objects.map((object) => `${object.kind}:${object.name}`);
+}
+
+describe('database/schema/snapshot/sqlite', () => {
+    it('snapshots an empty schema', async () => {
+        expect(await snapshot([])).toEqual({ objects: [] });
+    });
+
+    it('reads columns, keys, indexes, foreign keys, checks, views and triggers', async () => {
+        const value = await snapshot([
+            'CREATE TABLE "role" ("id" integer PRIMARY KEY, "name" varchar(10) NOT NULL UNIQUE)',
+            'CREATE TABLE "user" (' +
+            '"id" integer NOT NULL, ' +
+            '"role_id" integer REFERENCES "role" ("id") ON DELETE CASCADE, ' +
+            '"name" text COLLATE NOCASE DEFAULT \'x\', ' +
+            '"total" integer GENERATED ALWAYS AS ("id" + 1) STORED, ' +
+            'CONSTRAINT "PK_user" PRIMARY KEY ("id"), ' +
+            'CHECK ("id" > 0), ' +
+            'CONSTRAINT "FK_user_role" FOREIGN KEY ("role_id") REFERENCES "role" ("id"))',
+            'CREATE INDEX "IDX_user_name" ON "user" ("name" DESC) WHERE "name" IS NOT NULL',
+            'CREATE VIEW "names" AS SELECT "name" FROM "user"',
+            'CREATE TRIGGER "touch" AFTER INSERT ON "user" BEGIN SELECT 1; END',
+            'CREATE TABLE "kv" ("k" text PRIMARY KEY) STRICT, WITHOUT ROWID',
+        ]);
+
+        expect(value.objects).toEqual([
+            {
+                kind: 'column',
+                name: 'kv.k',
+                definition: 'text PRIMARY KEY',
+            },
+            {
+                kind: 'column',
+                name: 'role.id',
+                definition: 'integer PRIMARY KEY',
+            },
+            {
+                kind: 'column',
+                name: 'role.name',
+                definition: 'varchar(10) NOT NULL UNIQUE',
+            },
+            {
+                kind: 'column',
+                name: 'user.id',
+                definition: 'integer NOT NULL',
+            },
+            {
+                kind: 'column',
+                name: 'user.name',
+                definition: 'text COLLATE NOCASE DEFAULT \'x\'',
+            },
+            {
+                kind: 'column',
+                name: 'user.role_id',
+                definition: 'integer REFERENCES "role" ("id") ON DELETE CASCADE',
+            },
+            {
+                kind: 'column',
+                name: 'user.total',
+                definition: 'integer GENERATED ALWAYS AS ("id" + 1) STORED',
+            },
+            {
+                kind: 'constraint',
+                name: 'user.#',
+                definition: 'CHECK ("id" > 0)',
+            },
+            {
+                kind: 'constraint',
+                name: 'user.FK_user_role',
+                definition: 'FOREIGN KEY ("role_id") REFERENCES "role" ("id")',
+            },
+            {
+                kind: 'constraint',
+                name: 'user.PK_user',
+                definition: 'PRIMARY KEY ("id")',
+            },
+            {
+                kind: 'index',
+                name: 'user.IDX_user_name',
+                definition: 'CREATE INDEX "IDX_user_name" ON "user" ("name" DESC) WHERE "name" IS NOT NULL',
+            },
+            {
+                kind: 'table',
+                name: 'kv',
+                definition: 'STRICT, WITHOUT ROWID',
+            },
+            {
+                kind: 'table',
+                name: 'role',
+                definition: '',
+            },
+            {
+                kind: 'table',
+                name: 'user',
+                definition: '',
+            },
+            {
+                kind: 'trigger',
+                name: 'touch',
+                definition: 'CREATE TRIGGER "touch" AFTER INSERT ON "user" BEGIN SELECT 1; END',
+            },
+            {
+                kind: 'view',
+                name: 'names',
+                definition: 'CREATE VIEW "names" AS SELECT "name" FROM "user"',
+            },
+        ]);
+    });
+
+    it('reads a column added later and a table written by typeorm', async () => {
+        const entity = new EntitySchema({
+            name: 'gadget',
+            columns: {
+                id: {
+                    type: Number,
+                    primary: true,
+                    generated: 'increment',
+                },
+                name: {
+                    type: String,
+                    length: 20,
+                    unique: true,
+                },
+            },
+            indices: [{ name: 'IDX_gadget_name', columns: ['name', 'id'] }],
+        });
+        const read = async () => {
+            const dataSource = new DataSource({
+                type: 'better-sqlite3',
+                database: ':memory:',
+                entities: [entity],
+                synchronize: true,
+            });
+
+            await dataSource.initialize();
+
+            try {
+                await dataSource.query('ALTER TABLE "gadget" ADD COLUMN "extra" integer');
+
+                return await getSchemaSnapshot(dataSource);
+            } finally {
+                await dataSource.destroy();
+            }
+        };
+
+        const first = await read();
+
+        expect(keys(first)).toContain('column:gadget.extra');
+        expect(keys(first)).toContain('index:gadget.IDX_gadget_name');
+        expect(keys(first).filter((key) => key.startsWith('index:'))).toHaveLength(1);
+        expect(compareSchemaSnapshots(first, await read())).toEqual([]);
+    });
+
+    it('column order does not count', async () => {
+        expect(await differences(
+            ['CREATE TABLE t (a integer, b text)'],
+            ['CREATE TABLE t (b text, a integer)'],
+        )).toEqual([]);
+    });
+
+    it('whitespace, line breaks and comments do not count', async () => {
+        expect(await differences(
+            ['CREATE TABLE t (a integer NOT NULL, b text DEFAULT \'a  b\', CHECK (a > 0))'],
+            [
+                'CREATE TABLE t (\n  -- the key\n  a   integer\n    NOT NULL,\n' +
+                '  b text /* note */ DEFAULT \'a  b\',\n  CHECK (a > 0) -- positive\n)',
+            ],
+        )).toEqual([]);
+    });
+
+    it('a literal keeps its whitespace', async () => {
+        const result = await differences(
+            ['CREATE TABLE t (a text DEFAULT \'a b\')'],
+            ['CREATE TABLE t (a text DEFAULT \'a  b\')'],
+        );
+
+        expect(result.map((difference) => difference.name)).toEqual(['t.a']);
+    });
+
+    it('compares a generated column expression', async () => {
+        const result = await differences(
+            ['CREATE TABLE t (a integer, b integer AS (a + 1))'],
+            ['CREATE TABLE t (a integer, b integer AS (a + 2))'],
+        );
+
+        expect(result).toEqual([{
+            kind: 'column',
+            name: 't.b',
+            type: 'changed',
+            expected: 'integer AS (a + 1)',
+            actual: 'integer AS (a + 2)',
+        }]);
+    });
+
+    it('a partial index predicate differs', async () => {
+        const result = await differences(
+            ['CREATE TABLE t (a integer)', 'CREATE INDEX i ON t (a) WHERE a > 0'],
+            ['CREATE TABLE t (a integer)', 'CREATE INDEX i ON t (a) WHERE a > 1'],
+        );
+
+        expect(result.map(({ kind, name }) => `${kind}:${name}`)).toEqual(['index:t.i']);
+    });
+
+    it.each([
+        ['type', 'CREATE TABLE t (a integer, b integer)', 'CREATE TABLE t (a integer, b text)', 'column:t.b'],
+        ['not null', 'CREATE TABLE t (a integer, b integer)', 'CREATE TABLE t (a integer, b integer NOT NULL)', 'column:t.b'],
+        ['default', 'CREATE TABLE t (a integer, b integer DEFAULT 1)', 'CREATE TABLE t (a integer, b integer DEFAULT 2)', 'column:t.b'],
+        ['generated storage', 'CREATE TABLE t (a integer, b integer AS (a) VIRTUAL)', 'CREATE TABLE t (a integer, b integer AS (a) STORED)', 'column:t.b'],
+        ['collation', 'CREATE TABLE t (a integer, b text)', 'CREATE TABLE t (a integer, b text COLLATE NOCASE)', 'column:t.b'],
+        ['column check', 'CREATE TABLE t (a integer, b integer)', 'CREATE TABLE t (a integer, b integer CHECK (b > 0))', 'column:t.b'],
+        ['table check', 'CREATE TABLE t (a integer, CHECK (a > 0))', 'CREATE TABLE t (a integer, CHECK (a > 1))', 'constraint:t.#'],
+        ['column unique', 'CREATE TABLE t (a integer, b integer)', 'CREATE TABLE t (a integer, b integer UNIQUE)', 'column:t.b'],
+        ['table unique', 'CREATE TABLE t (a integer, b integer, UNIQUE (a))', 'CREATE TABLE t (a integer, b integer, UNIQUE (a, b))', 'constraint:t.#'],
+        ['primary key order', 'CREATE TABLE t (a integer, b integer, PRIMARY KEY (a, b))', 'CREATE TABLE t (a integer, b integer, PRIMARY KEY (b, a))', 'constraint:t.#'],
+        ['without rowid', 'CREATE TABLE t (a integer PRIMARY KEY)', 'CREATE TABLE t (a integer PRIMARY KEY) WITHOUT ROWID', 'table:t'],
+        ['strict', 'CREATE TABLE t (a integer)', 'CREATE TABLE t (a integer) STRICT', 'table:t'],
+    ])('a different %s differs', async (_, expected, actual, key) => {
+        const result = await differences([expected], [actual]);
+
+        expect(result.map(({ kind, name }) => `${kind}:${name}`)).toEqual([key]);
+    });
+
+    it.each([
+        ['target', 'REFERENCES p (a)', 'REFERENCES q (a)'],
+        ['target column', 'REFERENCES p (a)', 'REFERENCES p (b)'],
+        ['action', 'REFERENCES p (a) ON DELETE CASCADE', 'REFERENCES p (a) ON DELETE SET NULL'],
+        ['deferral', 'REFERENCES p (a)', 'REFERENCES p (a) DEFERRABLE INITIALLY DEFERRED'],
+    ])('a foreign key %s differs, on the column and on the table', async (_, expected, actual) => {
+        const tables = [
+            'CREATE TABLE p (a integer PRIMARY KEY, b integer UNIQUE)',
+            'CREATE TABLE q (a integer PRIMARY KEY)',
+        ];
+        const column = await differences(
+            [...tables, `CREATE TABLE c (x integer ${expected})`],
+            [...tables, `CREATE TABLE c (x integer ${actual})`],
+        );
+        const table = await differences(
+            [...tables, `CREATE TABLE c (x integer, CONSTRAINT fk FOREIGN KEY (x) ${expected})`],
+            [...tables, `CREATE TABLE c (x integer, CONSTRAINT fk FOREIGN KEY (x) ${actual})`],
+        );
+
+        expect(column.map(({ kind, name }) => `${kind}:${name}`)).toEqual(['column:c.x']);
+        expect(table.map(({ kind, name }) => `${kind}:${name}`)).toEqual(['constraint:c.fk']);
+    });
+
+    it('a foreign key on the column is not the one on the table', async () => {
+        const result = await differences(
+            ['CREATE TABLE p (a integer PRIMARY KEY)', 'CREATE TABLE c (x integer REFERENCES p (a))'],
+            ['CREATE TABLE p (a integer PRIMARY KEY)', 'CREATE TABLE c (x integer, FOREIGN KEY (x) REFERENCES p (a))'],
+        );
+
+        // written two ways: a spurious difference, never a lost key
+        expect(result.map(({
+            kind,
+            name,
+            type,
+        }) => `${kind}:${name}:${type}`)).toEqual([
+            'column:c.x:changed',
+            'constraint:c.#:extra',
+        ]);
+    });
+
+    it.each([
+        ['index column order', 'CREATE INDEX i ON t (a, b)', 'CREATE INDEX i ON t (b, a)', 'index:t.i'],
+        ['index direction', 'CREATE INDEX i ON t (a)', 'CREATE INDEX i ON t (a DESC)', 'index:t.i'],
+        ['index uniqueness', 'CREATE INDEX i ON t (a)', 'CREATE UNIQUE INDEX i ON t (a)', 'index:t.i'],
+        ['view body', 'CREATE VIEW v AS SELECT a FROM t', 'CREATE VIEW v AS SELECT b FROM t', 'view:v'],
+        ['trigger', 'CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT 1; END', 'CREATE TRIGGER g AFTER UPDATE ON t BEGIN SELECT 1; END', 'trigger:g'],
+    ])('a different %s differs', async (_, expected, actual, key) => {
+        const table = 'CREATE TABLE t (a integer, b integer)';
+        const result = await differences([table, expected], [table, actual]);
+
+        expect(result.map(({ kind, name }) => `${kind}:${name}`)).toEqual([key]);
+    });
+
+    it('ignoreTables drops dependents', async () => {
+        const value = await snapshot([
+            'CREATE TABLE legacy (a integer PRIMARY KEY, b integer UNIQUE, CHECK (a > 0))',
+            'CREATE INDEX legacy_b ON legacy (b)',
+            'CREATE TRIGGER legacy_touch AFTER INSERT ON legacy BEGIN SELECT 1; END',
+            'CREATE TABLE kept (x integer REFERENCES legacy (a), CONSTRAINT fk FOREIGN KEY (x) REFERENCES legacy (a))',
+        ], { ignoreTables: ['legacy'] });
+
+        expect(keys(value)).toEqual([
+            'column:kept.x',
+            'constraint:kept.fk',
+            'table:kept',
+        ]);
+        expect(value.objects[0].definition).toBe('integer REFERENCES legacy (a)');
+    });
+
+    it('excludes the migrations and metadata tables', async () => {
+        const value = await snapshot([
+            'CREATE TABLE migrations (id integer PRIMARY KEY AUTOINCREMENT, name text)',
+            'CREATE INDEX migrations_name ON migrations (name)',
+            'CREATE TABLE typeorm_metadata (type text NOT NULL, name text)',
+            'CREATE TRIGGER meta_touch AFTER INSERT ON typeorm_metadata BEGIN SELECT 1; END',
+            'INSERT INTO migrations (name) VALUES (\'m\')',
+        ]);
+
+        // sqlite_sequence (from AUTOINCREMENT) is internal
+        expect(value).toEqual({ objects: [] });
+    });
+
+    it('odd names', async () => {
+        const value = await snapshot([
+            'CREATE TABLE "a b" ("A.b" integer, [c"d] text, `e``f` text, "g""h" text, CONSTRAINT "x y" UNIQUE ("A.b"))',
+            'CREATE INDEX "i.j" ON "a b" ("A.b")',
+            'CREATE TABLE "A.b" (/* a comment */ "with,comma" integer)',
+        ]);
+
+        expect(keys(value)).toEqual([
+            'column:A.b.with,comma',
+            'column:a b.A.b',
+            'column:a b.c"d',
+            'column:a b.e`f',
+            'column:a b.g"h',
+            'constraint:a b.x y',
+            'index:a b.i.j',
+            'table:A.b',
+            'table:a b',
+        ]);
+        expect(value.objects.find((object) => object.name === 'a b.x y')?.definition).toBe('UNIQUE ("A.b")');
+    });
+
+    it('reads a virtual table as a whole', async () => {
+        const value = await snapshot(['CREATE VIRTUAL TABLE v USING fts5(a, b)']);
+
+        // the module and its arguments, not a column list: fts5 and fts4 over (a, b) differ
+        expect(value.objects.filter((object) => object.name.startsWith('v.') || object.name === 'v')).toEqual([
+            {
+                kind: 'table',
+                name: 'v',
+                definition: 'CREATE VIRTUAL TABLE v USING fts5(a, b)',
+            },
+        ]);
+    });
+
+    it('reads a column name written as a literal', async () => {
+        const value = await snapshot(['CREATE TABLE t (\'a\'\'b\' integer)']);
+
+        expect(keys(value)).toEqual(['column:t.a\'b', 'table:t']);
+    });
+
+    it('refuses a definition whose quoting it can not read', async () => {
+        await expect(snapshot(['CREATE TABLE t ("a\'b" integer)'])).rejects.toThrow(SchemaSnapshotError);
+    });
+
+    it('refuses a table whose elements do not match its columns', async () => {
+        const queryRunner = {
+            async query(sql: string) {
+                return sql === SQLITE_COLUMNS ?
+                    [{ name: 'b' }] :
+                    [{
+                        type: 'table',
+                        name: 't',
+                        table: 't',
+                        sql: 'CREATE TABLE t (a integer)',
+                    }];
+            },
+        } as unknown as QueryRunner;
+
+        await expect(readSqliteSnapshot({
+            queryRunner,
+            schema: 'main',
+            excluded: new Set(),
+        }))
+            .rejects.toThrow('the columns of t can not be told apart');
+    });
+});
