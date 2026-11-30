@@ -72,11 +72,25 @@ export function escapeMysqlIdentifier(name: string): string {
 }
 
 /**
- * Whether a table is left out of the snapshot (migrations, metadata or `ignoreTables`), with
- * every object belonging to it.
+ * sqlite folds the ASCII letters of a name only: `Ä` and `ä` name two tables.
  */
-export function isExcluded(context: Pick<SnapshotReadContext, 'excluded'>, table: string): boolean {
-    return context.excluded.has(table);
+function foldAscii(name: string): string {
+    return name.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+}
+
+/**
+ * Whether a table is left out of the snapshot (migrations, metadata or `ignoreTables`), with
+ * every object belonging to it. On better-sqlite3, whose names are case-insensitive, the name is
+ * compared the way sqlite does (`ON LEGACY` names the table `legacy`); elsewhere exactly.
+ */
+export function isExcluded(context: Pick<SnapshotReadContext, 'queryRunner' | 'excluded'>, table: string): boolean {
+    if (context.queryRunner.connection.options.type !== 'better-sqlite3') {
+        return context.excluded.has(table);
+    }
+
+    const folded = foldAscii(table);
+
+    return [...context.excluded].some((name) => foldAscii(name) === folded);
 }
 
 function compareText(a: string, b: string): number {

@@ -1,3 +1,4 @@
+import type { QueryRunner } from 'typeorm';
 import { describe, expect, it } from 'vitest';
 import {
     collapseWhitespace,
@@ -68,9 +69,19 @@ describe('database/schema/snapshot/normalize', () => {
     });
 
     it('tells excluded tables', () => {
-        const context = { excluded: new Set(['migrations']) };
+        const contextOf = (type: string) => ({
+            queryRunner: { connection: { options: { type } } } as unknown as QueryRunner,
+            excluded: new Set(['migrations', 'äx']),
+        });
+        const postgres = contextOf('postgres');
+        const sqlite = contextOf('better-sqlite3');
 
-        expect(isExcluded(context, 'migrations')).toBe(true);
-        expect(isExcluded(context, 'Migrations')).toBe(false);
+        expect(isExcluded(postgres, 'migrations')).toBe(true);
+        expect(isExcluded(postgres, 'Migrations')).toBe(false);
+        // sqlite names are case-insensitive, for ASCII letters only
+        expect(isExcluded(sqlite, 'MIGRATIONS')).toBe(true);
+        expect(isExcluded(sqlite, 'äX')).toBe(true);
+        expect(isExcluded(sqlite, 'Äx')).toBe(false);
+        expect(isExcluded(sqlite, 'other')).toBe(false);
     });
 });

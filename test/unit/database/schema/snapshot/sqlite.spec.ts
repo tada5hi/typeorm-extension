@@ -343,6 +343,9 @@ describe('database/schema/snapshot/sqlite', () => {
             'CREATE TABLE legacy (a integer PRIMARY KEY, b integer UNIQUE, CHECK (a > 0))',
             'CREATE INDEX legacy_b ON legacy (b)',
             'CREATE TRIGGER legacy_touch AFTER INSERT ON legacy BEGIN SELECT 1; END',
+            // sqlite names are case-insensitive: this is the same table
+            'CREATE TRIGGER legacy_upper AFTER DELETE ON LEGACY BEGIN SELECT 1; END',
+            'CREATE INDEX legacy_a ON Legacy (a)',
             'CREATE TABLE kept (x integer REFERENCES legacy (a), CONSTRAINT fk FOREIGN KEY (x) REFERENCES legacy (a))',
         ], { ignoreTables: ['legacy'] });
 
@@ -445,6 +448,7 @@ describe('database/schema/snapshot/sqlite', () => {
 
     it('refuses a table whose elements do not match its columns', async () => {
         const queryRunner = {
+            connection: { options: { type: 'better-sqlite3' } },
             async query(sql: string) {
                 return sql === SQLITE_COLUMNS ?
                     [{ name: 'b' }] :
