@@ -298,16 +298,21 @@ How the definitions are normalized:
 
 - The own schema, database or owner is stripped as a qualifier, outside literals, comments and quoted names, so the
   same DDL in two schemas (oracle: two users) compares equal. A text whose quoting can not be read for sure is left
-  as it is. Comments are free text and are never stripped.
+  as it is, and so is a text naming the own schema other than right before a dot (an alias or a column named like
+  it). Comments are free text and are never stripped.
 - Volatile state is removed: sequence current values, the mysql and mariadb `AUTO_INCREMENT` counter, identity
   high-water marks, definers, owners, object ids and timestamps.
 - Bodies the user wrote (views, triggers and routines on mysql, mariadb, mssql and better-sqlite3, sqlite table
   elements) have whitespace runs outside literals collapsed. Case and quoting are kept.
+- A mysql or mariadb trigger or routine keeps the `sql_mode`, `collation_connection` and database collation it was
+  created under, a view its `collation_connection`: each changes what the body means.
 
 #### Generated names
 
 A name the server marks as generated (mssql `is_system_named`, oracle `SYS_C...` constraints, partitions and lob
 segments) or an unnamed sqlite constraint is recorded as `#`, so an unnamed constraint is matched by its definition.
+An mssql comment on such a constraint is named `constraint.# <definition>` (a default: `DEFAULT <expression> FOR
+<column>`). Oracle refuses a schema where a user gave a column or object a name the server also generated.
 A name the server generates without marking it (postgres `t_a_check1`, mysql `t_ibfk_1` and `t_chk_1`, cockroachdb
 defaults) is compared by name. Such names depend on the creation order, so a chain which adds constraints in another
 order than the baseline shows a difference although the schemas agree. typeorm names its constraints, so a schema
@@ -320,27 +325,33 @@ a [`SchemaSnapshotError`](./errors#schema-snapshot-errors) naming the object kin
 throws for:
 
 - postgres: an aggregate, window function, operator, operator class or family, statistics object, foreign table,
-  text search object, conversion, shell or base type in the schema; postgres before 12.
+  text search object, conversion, shell or base type in the schema; an index which is not valid or not ready (a
+  failed `CREATE INDEX CONCURRENTLY`, an index on only a partitioned table); postgres before 12.
 - cockroachdb: a comment on another object kind than a table, column, index, constraint, type, schema or database
   (checked cluster-wide); a trigger whose name needs quotes (v24.3 can not show it); triggers of a table the user
   has no privilege on; a cluster lacking a catalogue table, column or function the reader needs (procedure
   statements arrived in v23.2).
 - mysql and mariadb: an event, a mariadb package or a mysql JavaScript library; a session with `ANSI_QUOTES`,
   `NO_FIELD_OPTIONS`, `NO_KEY_OPTIONS`, `NO_TABLE_OPTIONS`, `MYSQL323`, `MYSQL40` or `NO_BACKSLASH_ESCAPES` in its
-  `sql_mode`, or with `sql_quote_show_create` off; a trigger or routine created under `NO_BACKSLASH_ESCAPES`; mysql with `show_gipk_in_create_table_and_information_schema` off; a definition the
-  user can not see; a server lacking a catalogue column the reader needs.
+  `sql_mode`, or with `sql_quote_show_create` off; a trigger or routine created under `NO_BACKSLASH_ESCAPES` or
+  `ANSI_QUOTES`; a temporary table or sequence of the session with the name of a permanent one; mysql with
+  `show_gipk_in_create_table_and_information_schema` off; a definition the user can not see; a server lacking a
+  catalogue column the reader needs.
 - mssql: an object kind it does not read (memory-optimized, external, graph, file and partitioned tables, xml,
   spatial and hash indexes, full-text indexes, numbered procedures, table and CLR types, xml schema collections,
-  stand-alone defaults and rules); an encrypted module or one whose text the user can not see; an encrypted, typed
+  stand-alone defaults and rules); a user without `VIEW DEFINITION` on the schema; an encrypted module, or a
+  module, computed column, default, check or index filter whose text the user can not see; an encrypted, typed
   xml or ledger column; SQL Server before 2017.
 - oracle: an object kind it does not read (nested, external and object tables, materialized view logs, editioned
   objects, and every object type besides tables, indexes, views, materialized views, triggers, routines, packages,
-  types, sequences and synonyms); a server lacking a catalogue view.
+  types, sequences and synonyms); a column or object named like a name the server generated; a server lacking a
+  catalogue view.
 - better-sqlite3: sqlite before 3.37 (no `pragma_table_list`).
 - every driver: a definition whose quoting or elements can not be told apart for sure.
 
 Read as the schema owner or an admin: a user who can not see a definition gets a refusal (or, where the server
-silently hides objects from such a user, a snapshot of what it may see).
+silently hides objects from such a user, a snapshot of what it may see). mssql checks for `VIEW DEFINITION` on the
+schema first and refuses without it.
 
 #### Supported drivers
 
@@ -371,9 +382,10 @@ Known spurious differences (never a false equal):
 - A postgres collation copied from another (`FROM "C"`) differs from an explicitly written equivalent.
 - Dropping a user column named `rowid` on cockroachdb leaves the implicit key column named `rowid_1`, which differs
   from a table built without it.
-- A qualifier strip which can not read the quoting leaves the text alone, and a word equal to the own schema followed
-  by a dot (an alias `app` in database `app`) is read as a qualifier. Keep the own schema qualifier out of routine
-  and view bodies to compare across schemas.
+- A qualifier strip which can not read the quoting leaves the text alone, as does one which finds the own schema
+  name other than right before a dot (an alias or a column named `app` in schema `app`): such a routine, trigger or
+  view body keeps its qualifiers and differs from the same body in another schema. Keep the own schema name out of
+  routine, trigger and view bodies to compare across schemas.
 
 Known gap (a false equal is possible): mysql and mariadb record no `sql_mode` for a view, and its text is read with
 backslash escapes. A view created under `NO_BACKSLASH_ESCAPES` with a literal ending in `\` can have whitespace in a
