@@ -549,7 +549,7 @@ describe.runIf(supportsSchemaSnapshot(driver))(`src/database/schema/snapshot (${
                 'CREATE TABLE gone (id int PRIMARY KEY, s datetime2 GENERATED ALWAYS AS ROW START, e datetime2 GENERATED ALWAYS AS ROW END, ' +
                 'PERIOD FOR SYSTEM_TIME (s, e)) WITH (SYSTEM_VERSIONING = ON)',
             ], { ignoreTables: ['legacy', 'legacy_doc', 'gone'] });
-            const ignored = (name: string | null) => !!name && (name.startsWith('legacy') || name === 'gone' || name.includes('MSSQL_TemporalHistoryFor'));
+            const ignored = (name: string | null) => !!name && (name.startsWith('legacy') || name === 'gone' || name.includes('MSSQL_TemporalHistoryFor') || name.startsWith('#history'));
 
             expect(snapshot.objects.filter((object) => ignored(object.table) || (object.table === null && ignored(object.name)))).toEqual([]);
             expect(snapshot.objects).toContainEqual({

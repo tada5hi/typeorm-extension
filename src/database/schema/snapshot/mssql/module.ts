@@ -121,11 +121,12 @@ function quote(name: string): string {
 
 /**
  * The name standing in for a history table the server named after the object id of its table
- * (`MSSQL_TemporalHistoryFor_<object id>`): `MSSQL_TemporalHistoryFor_<table name>`, so that
- * the same DDL compares equal whatever ids the databases hand out.
+ * (`MSSQL_TemporalHistoryFor_<object id>`): `#history(<table name>)`, so that the same DDL
+ * compares equal whatever ids the databases hand out. No table of the schema can be named so
+ * (a name starting with `#` is a temporary table's).
  */
 function historyNameOf(row: TableRow): string {
-    return row.historyGenerated ? `MSSQL_TemporalHistoryFor_${row.name}` : row.historyName as string;
+    return row.historyGenerated ? `#history(${row.name})` : row.historyName as string;
 }
 
 /**
@@ -304,11 +305,8 @@ export const readMssqlSnapshot: SnapshotReader = async (context) => {
         .map((row) => row.historyName));
     const kept = (table: unknown) => table === null || (!isExcluded(context, table as string) && !dropped.has(table as string));
     // a history table the server named after an object id, and its index, go by their stand-in
-    const renames = new Map(tables.flatMap((row): [string, string][] => (row.historyGenerated ? [
-        [row.historyName as string, historyNameOf(row)],
-        [`ix_${row.historyName}`, `ix_${historyNameOf(row)}`],
-    ] : [])));
-    const rename = (name: string) => renames.get(name) ?? name;
+    const renames = new Map(tables
+        .flatMap((row): [string, string][] => (row.historyGenerated ? [[row.historyName as string, historyNameOf(row)]] : [])));
     const objects: SchemaSnapshotObject[] = [];
     // rows read as they are; a constraint the server named has no name
     const add = (kind: SchemaSnapshotObjectKind, rows: Row[]) => {
@@ -349,9 +347,18 @@ export const readMssqlSnapshot: SnapshotReader = async (context) => {
 
     add('comment', await query(statements.comments));
 
-    return objects.map((object) => ({
-        ...object,
-        table: object.table === null ? null : rename(object.table),
-        name: rename(object.name),
-    }));
+    // the history table itself, and what belongs to it (its index is named after it)
+    return objects.map((object) => {
+        const stand = renames.get(object.table ?? '');
+
+        if (object.kind === 'table' && renames.has(object.name)) {
+            return { ...object, name: renames.get(object.name) as string };
+        }
+
+        return stand ? {
+            ...object,
+            table: stand,
+            name: object.kind === 'index' && object.name === `ix_${object.table}` ? `ix_${stand}` : object.name,
+        } : object;
+    });
 };

@@ -249,14 +249,18 @@ describe('database/schema/snapshot/mssql', () => {
                     retention: -1,
                 }),
                 table(generated, { temporal: 1 }),
+                table(generated.replace('1141579105', '7')),
             ],
-            columns: [column(generated, 'id')],
+            columns: [column(generated, 'id'), column('t', generated)],
             indexes: [index(generated, `ix_${generated}`, { type: 'CLUSTERED', keys: '[e], [s]' })],
         })).toEqual([
-            object('table', null, 'doc', 'SYSTEM_VERSIONING = ON (HISTORY_TABLE = [MSSQL_TemporalHistoryFor_doc], HISTORY_RETENTION_PERIOD = INFINITE)'),
-            object('table', null, 'MSSQL_TemporalHistoryFor_doc', ''),
-            object('column', 'MSSQL_TemporalHistoryFor_doc', 'id', 'int NULL'),
-            object('index', 'MSSQL_TemporalHistoryFor_doc', 'ix_MSSQL_TemporalHistoryFor_doc', 'CLUSTERED INDEX ([e], [s])'),
+            object('table', null, 'doc', 'SYSTEM_VERSIONING = ON (HISTORY_TABLE = [#history(doc)], HISTORY_RETENTION_PERIOD = INFINITE)'),
+            object('table', null, '#history(doc)', ''),
+            // a name like the generated one elsewhere stays as it is
+            object('table', null, generated.replace('1141579105', '7'), ''),
+            object('column', '#history(doc)', 'id', 'int NULL'),
+            object('column', 't', generated, 'int NULL'),
+            object('index', '#history(doc)', 'ix_#history(doc)', 'CLUSTERED INDEX ([e], [s])'),
         ]);
     });
 

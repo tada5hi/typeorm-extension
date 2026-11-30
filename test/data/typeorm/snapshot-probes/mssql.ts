@@ -189,8 +189,9 @@ export const MSSQL_PROBES: SnapshotProbe[] = [
         b: [`${TEMPORAL} WITH (SYSTEM_VERSIONING = ON)`],
         equal: true,
     },
+    // the stand-in of a server-named history table is no name a user can give
     differ('temporal history named by the server or the user', [`${TEMPORAL} WITH (SYSTEM_VERSIONING = ON)`], [
-        `${TEMPORAL} WITH (SYSTEM_VERSIONING = ON (HISTORY_TABLE = dbo.MSSQL_TemporalHistoryFor_doc_x))`,
+        `${TEMPORAL} WITH (SYSTEM_VERSIONING = ON (HISTORY_TABLE = dbo.MSSQL_TemporalHistoryFor_doc))`,
     ]),
     differ('ANSI_PADDING OFF', ['SET ANSI_PADDING OFF; CREATE TABLE t (a varchar(10)); SET ANSI_PADDING ON'], ['CREATE TABLE t (a varchar(10))']),
     differ('change tracking', [...TRACKED, 'ALTER TABLE t ENABLE CHANGE_TRACKING'], TRACKED),
