@@ -258,6 +258,16 @@ export const POSTGRES_PROBES: SnapshotProbe[] = [
         ['CREATE TYPE r AS RANGE (SUBTYPE = float8, SUBTYPE_DIFF = float8mi)'],
         ['CREATE TYPE r AS RANGE (SUBTYPE = float8)'],
     ),
+    differ(
+        'comment on a domain constraint',
+        ['CREATE DOMAIN d AS int CONSTRAINT d_positive CHECK (VALUE > 0)', 'COMMENT ON CONSTRAINT d_positive ON DOMAIN d IS \'one\''],
+        ['CREATE DOMAIN d AS int CONSTRAINT d_positive CHECK (VALUE > 0)', 'COMMENT ON CONSTRAINT d_positive ON DOMAIN d IS \'two\''],
+    ),
+    differ(
+        'comment on a composite type attribute',
+        ['CREATE TYPE c AS (x int)', 'COMMENT ON COLUMN c.x IS \'one\''],
+        ['CREATE TYPE c AS (x int)', 'COMMENT ON COLUMN c.x IS \'two\''],
+    ),
     // a comment is free text: the own schema in it is not a qualifier
     differ(
         'own schema inside a comment',

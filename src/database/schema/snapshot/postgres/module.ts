@@ -209,7 +209,9 @@ function typeOf(row: TypeRow): SchemaSnapshotObject {
  *   `table` or `view` for the relation itself, else the kind and the name of what is commented:
  *   `column.<name>`, `index.<name>`, `constraint.<name>`, `trigger.<name>`, `rule.<name>`,
  *   `policy.<name>`, `sequence.<name>`, `routine.<name(arguments)>`, `type.<name>`,
- *   `collation.<name>`.
+ *   `type.<name>.column.<name>` (a composite type's attribute),
+ *   `type.<name>.constraint.<name>` (a domain's constraint), `collation.<name>`; a type name
+ *   in it is quoted when it needs to be (`quote_ident`), so a dot in it can not mimic a part.
  *
  * Objects an extension owns are left out. A partition goes with an excluded ancestor, a serial
  * sequence with its excluded owner. A schema holding an object of a kind not read (aggregate,

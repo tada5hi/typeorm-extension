@@ -188,12 +188,21 @@ function commented(catalog: string, table: string, name: string, from: string, w
 const COMMENTS = [
     commented(
         'pg_class',
-        `CASE WHEN c.relkind = 'S' THEN ${sequenceOwner('r.relname')} WHEN c.relkind IN ('i', 'I') THEN ` +
+        `CASE WHEN c.relkind = 'S' THEN ${sequenceOwner('r.relname')} WHEN c.relkind = 'c' THEN NULL WHEN c.relkind IN ('i', 'I') THEN ` +
         '(SELECT t.relname FROM pg_index x JOIN pg_class t ON t.oid = x.indrelid WHERE x.indexrelid = c.oid) ELSE c.relname END',
-        'CASE WHEN d.objsubid > 0 THEN \'column.\' || a.attname WHEN c.relkind = \'S\' THEN \'sequence.\' || c.relname ' +
+        'CASE WHEN c.relkind = \'c\' THEN \'type.\' || quote_ident(c.relname) || \'.column.\' || a.attname ' +
+        'WHEN d.objsubid > 0 THEN \'column.\' || a.attname WHEN c.relkind = \'S\' THEN \'sequence.\' || c.relname ' +
         'WHEN c.relkind IN (\'i\', \'I\') THEN \'index.\' || c.relname WHEN c.relkind IN (\'v\', \'m\') THEN \'view\' ELSE \'table\' END',
         'JOIN pg_class c ON c.oid = d.objoid LEFT JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = d.objsubid',
-        `c.relnamespace = ${SCHEMA} AND c.relkind IN ('r', 'p', 'v', 'm', 'S', 'i', 'I') AND ${own('pg_class', 'c.oid')}`,
+        `c.relnamespace = ${SCHEMA} AND c.relkind IN ('r', 'p', 'v', 'm', 'S', 'i', 'I', 'c') AND ${own('pg_class', 'c.oid')} ` +
+        `AND ${own('pg_type', 'c.reltype')}`,
+    ),
+    commented(
+        'pg_constraint',
+        'NULL',
+        '\'type.\' || quote_ident(t.typname) || \'.constraint.\' || k.conname',
+        'JOIN pg_constraint k ON k.oid = d.objoid JOIN pg_type t ON t.oid = k.contypid',
+        `t.typnamespace = ${SCHEMA} AND ${own('pg_type', 't.oid')}`,
     ),
     ...[
         ['pg_constraint', 'constraint', 'k.conname', 'k.conrelid'],
@@ -209,7 +218,7 @@ const COMMENTS = [
     )),
     ...[
         ['pg_proc', '\'routine.\' || k.proname || \'(\' || pg_get_function_identity_arguments(k.oid) || \')\'', 'k.pronamespace'],
-        ['pg_type', '\'type.\' || k.typname', 'k.typnamespace'],
+        ['pg_type', '\'type.\' || quote_ident(k.typname)', 'k.typnamespace'],
         ['pg_collation', '\'collation.\' || k.collname', 'k.collnamespace'],
     ].map(([catalog, name, namespace]) => commented(
         catalog,
