@@ -93,26 +93,36 @@ describe('database/schema/snapshot', () => {
         ]);
     });
 
-    it('sorts the objects by kind, then name, and leaves sqlite text as written', async () => {
+    it('sorts the objects by kind, then table, then name, and leaves sqlite text as written', async () => {
         const objects: SchemaSnapshotObject[] = [
             {
                 kind: 'view',
+                table: null,
                 name: 'v',
                 definition: 'SELECT main.x FROM t',
             },
             {
                 kind: 'column',
-                name: 't.b',
+                table: 'u',
+                name: 'a',
+                definition: 'integer',
+            },
+            {
+                kind: 'column',
+                table: 't',
+                name: 'b',
                 definition: 'integer',
             },
             {
                 kind: 'table',
+                table: null,
                 name: 't',
                 definition: '',
             },
             {
                 kind: 'column',
-                name: 't.a',
+                table: 't',
+                name: 'a',
                 definition: 'integer',
             },
         ];
@@ -121,13 +131,14 @@ describe('database/schema/snapshot', () => {
 
         const snapshot = await getSchemaSnapshot(optionsOf(databaseFile()));
 
-        expect(snapshot.objects.map((object) => `${object.kind}:${object.name}`)).toEqual([
-            'column:t.a',
-            'column:t.b',
-            'table:t',
-            'view:v',
+        expect(snapshot.objects.map((object) => `${object.kind}:${object.table}:${object.name}`)).toEqual([
+            'column:t:a',
+            'column:t:b',
+            'column:u:a',
+            'table:null:t',
+            'view:null:v',
         ]);
-        expect(snapshot.objects[3].definition).toBe('SELECT main.x FROM t');
+        expect(snapshot.objects[4].definition).toBe('SELECT main.x FROM t');
     });
 
     it('snapshots an empty schema', async () => {
@@ -156,12 +167,14 @@ describe('database/schema/snapshot', () => {
             return [
                 {
                     kind: 'routine',
+                    table: null,
                     name: 'f(integer)',
                     definition: 'CREATE FUNCTION app.f(a integer) RETURNS integer AS $$ SELECT app.g(a) $$',
                 },
                 {
                     kind: 'index',
-                    name: 't.i',
+                    table: 't',
+                    name: 'i',
                     definition: 'CREATE INDEX i ON app.t USING btree (other.h(a), \'app.x\')',
                 },
             ];

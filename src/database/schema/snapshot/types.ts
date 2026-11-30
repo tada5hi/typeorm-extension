@@ -25,9 +25,15 @@ export type SchemaSnapshotObjectKind = 'table' |
 export type SchemaSnapshotObject = {
     kind: SchemaSnapshotObjectKind,
     /**
-     * Unique per kind: `table`, `table.column`, `table.index`, `table.constraint`,
-     * `routine(signature)`, ... An object whose name the server generates is keyed by
-     * `table.#` (its definition tells it apart).
+     * The table the object belongs to (column, index, constraint, trigger, the comment of a
+     * table or column), null for one which belongs to no table (a table itself, view, routine,
+     * sequence, type, extension).
+     */
+    table: string | null,
+    /**
+     * The object's own, unqualified name, unique per kind and table (`routine(signature)` for a
+     * routine). An object whose name the server generates is named `#` (its definition tells it
+     * apart).
      */
     name: string,
     /**
@@ -39,7 +45,7 @@ export type SchemaSnapshotObject = {
 /**
  * A normalized, read-only description of a database schema: one object per table, column,
  * index, constraint, comment, view, trigger, routine, sequence, type and extension, sorted by
- * kind, then name.
+ * kind, then table, then name.
  *
  * @experimental The schema snapshot API may change in a minor release.
  */
@@ -71,6 +77,7 @@ export type SchemaSnapshotOptions = {
  */
 export type SchemaSnapshotDifference = {
     kind: SchemaSnapshotObjectKind,
+    table: string | null,
     name: string,
     type: 'missing' | 'extra' | 'changed',
     expected?: string,

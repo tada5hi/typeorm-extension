@@ -34,8 +34,23 @@ async function differences(expected: string[], actual: string[]) {
     return compareSchemaSnapshots(await snapshot(expected), await snapshot(actual));
 }
 
+/**
+ * Kind, table (`-` for none) and name, kept apart: a dot in a name can not hide which is which.
+ */
+function keyOf({
+    kind,
+    table,
+    name,
+}: {
+    kind: string,
+    table: string | null,
+    name: string
+}): string {
+    return `${kind}|${table ?? '-'}|${name}`;
+}
+
 function keys(value: SchemaSnapshot): string[] {
-    return value.objects.map((object) => `${object.kind}:${object.name}`);
+    return value.objects.map(keyOf);
 }
 
 describe('database/schema/snapshot/sqlite', () => {
@@ -63,81 +78,97 @@ describe('database/schema/snapshot/sqlite', () => {
         expect(value.objects).toEqual([
             {
                 kind: 'column',
-                name: 'kv.k',
+                table: 'kv',
+                name: 'k',
                 definition: 'text PRIMARY KEY',
             },
             {
                 kind: 'column',
-                name: 'role.id',
+                table: 'role',
+                name: 'id',
                 definition: 'integer PRIMARY KEY',
             },
             {
                 kind: 'column',
-                name: 'role.name',
+                table: 'role',
+                name: 'name',
                 definition: 'varchar(10) NOT NULL UNIQUE',
             },
             {
                 kind: 'column',
-                name: 'user.id',
+                table: 'user',
+                name: 'id',
                 definition: 'integer NOT NULL',
             },
             {
                 kind: 'column',
-                name: 'user.name',
+                table: 'user',
+                name: 'name',
                 definition: 'text COLLATE NOCASE DEFAULT \'x\'',
             },
             {
                 kind: 'column',
-                name: 'user.role_id',
+                table: 'user',
+                name: 'role_id',
                 definition: 'integer REFERENCES "role" ("id") ON DELETE CASCADE',
             },
             {
                 kind: 'column',
-                name: 'user.total',
+                table: 'user',
+                name: 'total',
                 definition: 'integer GENERATED ALWAYS AS ("id" + 1) STORED',
             },
             {
                 kind: 'constraint',
-                name: 'user.#',
+                table: 'user',
+                name: '#',
                 definition: 'CHECK ("id" > 0)',
             },
             {
                 kind: 'constraint',
-                name: 'user.FK_user_role',
+                table: 'user',
+                name: 'FK_user_role',
                 definition: 'FOREIGN KEY ("role_id") REFERENCES "role" ("id")',
             },
             {
                 kind: 'constraint',
-                name: 'user.PK_user',
+                table: 'user',
+                name: 'PK_user',
                 definition: 'PRIMARY KEY ("id")',
             },
             {
                 kind: 'index',
-                name: 'user.IDX_user_name',
+                table: 'user',
+                name: 'IDX_user_name',
                 definition: 'CREATE INDEX "IDX_user_name" ON "user" ("name" DESC) WHERE "name" IS NOT NULL',
             },
             {
                 kind: 'table',
+                table: null,
                 name: 'kv',
                 definition: 'STRICT, WITHOUT ROWID',
             },
             {
                 kind: 'table',
+                table: null,
                 name: 'role',
                 definition: '',
             },
             {
                 kind: 'table',
+                table: null,
                 name: 'user',
                 definition: '',
             },
             {
                 kind: 'trigger',
+                table: 'user',
                 name: 'touch',
                 definition: 'CREATE TRIGGER "touch" AFTER INSERT ON "user" BEGIN SELECT 1; END',
             },
             {
                 kind: 'view',
+                table: null,
                 name: 'names',
                 definition: 'CREATE VIEW "names" AS SELECT "name" FROM "user"',
             },
@@ -182,9 +213,9 @@ describe('database/schema/snapshot/sqlite', () => {
 
         const first = await read();
 
-        expect(keys(first)).toContain('column:gadget.extra');
-        expect(keys(first)).toContain('index:gadget.IDX_gadget_name');
-        expect(keys(first).filter((key) => key.startsWith('index:'))).toHaveLength(1);
+        expect(keys(first)).toContain('column|gadget|extra');
+        expect(keys(first)).toContain('index|gadget|IDX_gadget_name');
+        expect(keys(first).filter((key) => key.startsWith('index|'))).toHaveLength(1);
         expect(compareSchemaSnapshots(first, await read())).toEqual([]);
     });
 
@@ -211,7 +242,7 @@ describe('database/schema/snapshot/sqlite', () => {
             ['CREATE TABLE t (a text DEFAULT \'a  b\')'],
         );
 
-        expect(result.map((difference) => difference.name)).toEqual(['t.a']);
+        expect(result.map(keyOf)).toEqual(['column|t|a']);
     });
 
     it('compares a generated column expression', async () => {
@@ -222,7 +253,8 @@ describe('database/schema/snapshot/sqlite', () => {
 
         expect(result).toEqual([{
             kind: 'column',
-            name: 't.b',
+            table: 't',
+            name: 'b',
             type: 'changed',
             expected: 'integer AS (a + 1)',
             actual: 'integer AS (a + 2)',
@@ -235,26 +267,26 @@ describe('database/schema/snapshot/sqlite', () => {
             ['CREATE TABLE t (a integer)', 'CREATE INDEX i ON t (a) WHERE a > 1'],
         );
 
-        expect(result.map(({ kind, name }) => `${kind}:${name}`)).toEqual(['index:t.i']);
+        expect(result.map(keyOf)).toEqual(['index|t|i']);
     });
 
     it.each([
-        ['type', 'CREATE TABLE t (a integer, b integer)', 'CREATE TABLE t (a integer, b text)', 'column:t.b'],
-        ['not null', 'CREATE TABLE t (a integer, b integer)', 'CREATE TABLE t (a integer, b integer NOT NULL)', 'column:t.b'],
-        ['default', 'CREATE TABLE t (a integer, b integer DEFAULT 1)', 'CREATE TABLE t (a integer, b integer DEFAULT 2)', 'column:t.b'],
-        ['generated storage', 'CREATE TABLE t (a integer, b integer AS (a) VIRTUAL)', 'CREATE TABLE t (a integer, b integer AS (a) STORED)', 'column:t.b'],
-        ['collation', 'CREATE TABLE t (a integer, b text)', 'CREATE TABLE t (a integer, b text COLLATE NOCASE)', 'column:t.b'],
-        ['column check', 'CREATE TABLE t (a integer, b integer)', 'CREATE TABLE t (a integer, b integer CHECK (b > 0))', 'column:t.b'],
-        ['table check', 'CREATE TABLE t (a integer, CHECK (a > 0))', 'CREATE TABLE t (a integer, CHECK (a > 1))', 'constraint:t.#'],
-        ['column unique', 'CREATE TABLE t (a integer, b integer)', 'CREATE TABLE t (a integer, b integer UNIQUE)', 'column:t.b'],
-        ['table unique', 'CREATE TABLE t (a integer, b integer, UNIQUE (a))', 'CREATE TABLE t (a integer, b integer, UNIQUE (a, b))', 'constraint:t.#'],
-        ['primary key order', 'CREATE TABLE t (a integer, b integer, PRIMARY KEY (a, b))', 'CREATE TABLE t (a integer, b integer, PRIMARY KEY (b, a))', 'constraint:t.#'],
-        ['without rowid', 'CREATE TABLE t (a integer PRIMARY KEY)', 'CREATE TABLE t (a integer PRIMARY KEY) WITHOUT ROWID', 'table:t'],
-        ['strict', 'CREATE TABLE t (a integer)', 'CREATE TABLE t (a integer) STRICT', 'table:t'],
+        ['type', 'CREATE TABLE t (a integer, b integer)', 'CREATE TABLE t (a integer, b text)', 'column|t|b'],
+        ['not null', 'CREATE TABLE t (a integer, b integer)', 'CREATE TABLE t (a integer, b integer NOT NULL)', 'column|t|b'],
+        ['default', 'CREATE TABLE t (a integer, b integer DEFAULT 1)', 'CREATE TABLE t (a integer, b integer DEFAULT 2)', 'column|t|b'],
+        ['generated storage', 'CREATE TABLE t (a integer, b integer AS (a) VIRTUAL)', 'CREATE TABLE t (a integer, b integer AS (a) STORED)', 'column|t|b'],
+        ['collation', 'CREATE TABLE t (a integer, b text)', 'CREATE TABLE t (a integer, b text COLLATE NOCASE)', 'column|t|b'],
+        ['column check', 'CREATE TABLE t (a integer, b integer)', 'CREATE TABLE t (a integer, b integer CHECK (b > 0))', 'column|t|b'],
+        ['table check', 'CREATE TABLE t (a integer, CHECK (a > 0))', 'CREATE TABLE t (a integer, CHECK (a > 1))', 'constraint|t|#'],
+        ['column unique', 'CREATE TABLE t (a integer, b integer)', 'CREATE TABLE t (a integer, b integer UNIQUE)', 'column|t|b'],
+        ['table unique', 'CREATE TABLE t (a integer, b integer, UNIQUE (a))', 'CREATE TABLE t (a integer, b integer, UNIQUE (a, b))', 'constraint|t|#'],
+        ['primary key order', 'CREATE TABLE t (a integer, b integer, PRIMARY KEY (a, b))', 'CREATE TABLE t (a integer, b integer, PRIMARY KEY (b, a))', 'constraint|t|#'],
+        ['without rowid', 'CREATE TABLE t (a integer PRIMARY KEY)', 'CREATE TABLE t (a integer PRIMARY KEY) WITHOUT ROWID', 'table|-|t'],
+        ['strict', 'CREATE TABLE t (a integer)', 'CREATE TABLE t (a integer) STRICT', 'table|-|t'],
     ])('a different %s differs', async (_, expected, actual, key) => {
         const result = await differences([expected], [actual]);
 
-        expect(result.map(({ kind, name }) => `${kind}:${name}`)).toEqual([key]);
+        expect(result.map(keyOf)).toEqual([key]);
     });
 
     it.each([
@@ -276,8 +308,8 @@ describe('database/schema/snapshot/sqlite', () => {
             [...tables, `CREATE TABLE c (x integer, CONSTRAINT fk FOREIGN KEY (x) ${actual})`],
         );
 
-        expect(column.map(({ kind, name }) => `${kind}:${name}`)).toEqual(['column:c.x']);
-        expect(table.map(({ kind, name }) => `${kind}:${name}`)).toEqual(['constraint:c.fk']);
+        expect(column.map(keyOf)).toEqual(['column|c|x']);
+        expect(table.map(keyOf)).toEqual(['constraint|c|fk']);
     });
 
     it('a foreign key on the column is not the one on the table', async () => {
@@ -287,27 +319,23 @@ describe('database/schema/snapshot/sqlite', () => {
         );
 
         // written two ways: a spurious difference, never a lost key
-        expect(result.map(({
-            kind,
-            name,
-            type,
-        }) => `${kind}:${name}:${type}`)).toEqual([
-            'column:c.x:changed',
-            'constraint:c.#:extra',
+        expect(result.map((difference) => `${keyOf(difference)}|${difference.type}`)).toEqual([
+            'column|c|x|changed',
+            'constraint|c|#|extra',
         ]);
     });
 
     it.each([
-        ['index column order', 'CREATE INDEX i ON t (a, b)', 'CREATE INDEX i ON t (b, a)', 'index:t.i'],
-        ['index direction', 'CREATE INDEX i ON t (a)', 'CREATE INDEX i ON t (a DESC)', 'index:t.i'],
-        ['index uniqueness', 'CREATE INDEX i ON t (a)', 'CREATE UNIQUE INDEX i ON t (a)', 'index:t.i'],
-        ['view body', 'CREATE VIEW v AS SELECT a FROM t', 'CREATE VIEW v AS SELECT b FROM t', 'view:v'],
-        ['trigger', 'CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT 1; END', 'CREATE TRIGGER g AFTER UPDATE ON t BEGIN SELECT 1; END', 'trigger:g'],
+        ['index column order', 'CREATE INDEX i ON t (a, b)', 'CREATE INDEX i ON t (b, a)', 'index|t|i'],
+        ['index direction', 'CREATE INDEX i ON t (a)', 'CREATE INDEX i ON t (a DESC)', 'index|t|i'],
+        ['index uniqueness', 'CREATE INDEX i ON t (a)', 'CREATE UNIQUE INDEX i ON t (a)', 'index|t|i'],
+        ['view body', 'CREATE VIEW v AS SELECT a FROM t', 'CREATE VIEW v AS SELECT b FROM t', 'view|-|v'],
+        ['trigger', 'CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT 1; END', 'CREATE TRIGGER g AFTER UPDATE ON t BEGIN SELECT 1; END', 'trigger|t|g'],
     ])('a different %s differs', async (_, expected, actual, key) => {
         const table = 'CREATE TABLE t (a integer, b integer)';
         const result = await differences([table, expected], [table, actual]);
 
-        expect(result.map(({ kind, name }) => `${kind}:${name}`)).toEqual([key]);
+        expect(result.map(keyOf)).toEqual([key]);
     });
 
     it('ignoreTables drops dependents', async () => {
@@ -319,9 +347,9 @@ describe('database/schema/snapshot/sqlite', () => {
         ], { ignoreTables: ['legacy'] });
 
         expect(keys(value)).toEqual([
-            'column:kept.x',
-            'constraint:kept.fk',
-            'table:kept',
+            'column|kept|x',
+            'constraint|kept|fk',
+            'table|-|kept',
         ]);
         expect(value.objects[0].definition).toBe('integer REFERENCES legacy (a)');
     });
@@ -347,26 +375,27 @@ describe('database/schema/snapshot/sqlite', () => {
         ]);
 
         expect(keys(value)).toEqual([
-            'column:A.b.with,comma',
-            'column:a b.A.b',
-            'column:a b.c"d',
-            'column:a b.e`f',
-            'column:a b.g"h',
-            'constraint:a b.x y',
-            'index:a b.i.j',
-            'table:A.b',
-            'table:a b',
+            'column|A.b|with,comma',
+            'column|a b|A.b',
+            'column|a b|c"d',
+            'column|a b|e`f',
+            'column|a b|g"h',
+            'constraint|a b|x y',
+            'index|a b|i.j',
+            'table|-|A.b',
+            'table|-|a b',
         ]);
-        expect(value.objects.find((object) => object.name === 'a b.x y')?.definition).toBe('UNIQUE ("A.b")');
+        expect(value.objects.find((object) => object.table === 'a b' && object.name === 'x y')?.definition).toBe('UNIQUE ("A.b")');
     });
 
     it('reads a virtual table as a whole', async () => {
         const value = await snapshot(['CREATE VIRTUAL TABLE v USING fts5(a, b)']);
 
         // the module and its arguments, not a column list: fts5 and fts4 over (a, b) differ
-        expect(value.objects.filter((object) => object.name.startsWith('v.') || object.name === 'v')).toEqual([
+        expect(value.objects.filter((object) => object.table === 'v' || (object.table === null && object.name === 'v'))).toEqual([
             {
                 kind: 'table',
+                table: null,
                 name: 'v',
                 definition: 'CREATE VIRTUAL TABLE v USING fts5(a, b)',
             },
@@ -376,7 +405,16 @@ describe('database/schema/snapshot/sqlite', () => {
     it('reads a column name written as a literal', async () => {
         const value = await snapshot(['CREATE TABLE t (\'a\'\'b\' integer)']);
 
-        expect(keys(value)).toEqual(['column:t.a\'b', 'table:t']);
+        expect(keys(value)).toEqual(['column|t|a\'b', 'table|-|t']);
+    });
+
+    it('a dot in a name does not hide a swapped column', async () => {
+        const result = await differences(
+            ['CREATE TABLE a ("b.c" integer)', 'CREATE TABLE "a.b" (c text)'],
+            ['CREATE TABLE a ("b.c" text)', 'CREATE TABLE "a.b" (c integer)'],
+        );
+
+        expect(result.map(keyOf)).toEqual(['column|a|b.c', 'column|a.b|c']);
     });
 
     it('odd names with an apostrophe', async () => {
@@ -386,11 +424,11 @@ describe('database/schema/snapshot/sqlite', () => {
         ]);
 
         expect(keys(value)).toEqual([
-            'column:it\'s.a\'b',
-            'column:it\'s.c\'d',
-            'column:it\'s.it\'s',
-            'index:it\'s.idx\'s',
-            'table:it\'s',
+            'column|it\'s|a\'b',
+            'column|it\'s|c\'d',
+            'column|it\'s|it\'s',
+            'index|it\'s|idx\'s',
+            'table|-|it\'s',
         ]);
     });
 

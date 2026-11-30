@@ -76,7 +76,7 @@ function closingOf(tokens: SnapshotToken[], open: number): number {
  * A table read from its `CREATE TABLE` text, which sqlite itself parses: the table object holds
  * the options after the column list (`WITHOUT ROWID`, `STRICT`), each column its element without
  * the name (type, constraints, default, collation, generated expression), each table constraint
- * its element, keyed by its name or, unnamed, by `table.#`. The element names must match the
+ * its element, named by its name or, unnamed, `#`. The element names must match the
  * columns sqlite reports, else the text is refused rather than misread.
  */
 async function readTable(context: SnapshotReadContext, row: ObjectRow): Promise<SchemaSnapshotObject[]> {
@@ -86,6 +86,7 @@ async function readTable(context: SnapshotReadContext, row: ObjectRow): Promise<
     if (/^CREATE\s+VIRTUAL\s/i.test(row.sql)) {
         return [{
             kind: 'table',
+            table: null,
             name: row.name,
             definition: textOf(tokens),
         }];
@@ -100,6 +101,7 @@ async function readTable(context: SnapshotReadContext, row: ObjectRow): Promise<
 
     const objects: SchemaSnapshotObject[] = [{
         kind: 'table',
+        table: null,
         name: row.name,
         definition: textOf(tokens.slice(close + 1)),
     }];
@@ -114,14 +116,16 @@ async function readTable(context: SnapshotReadContext, row: ObjectRow): Promise<
 
             objects.push({
                 kind: 'constraint',
-                name: `${row.name}.${name ? decodeSnapshotName(name) : '#'}`,
+                table: row.name,
+                name: name ? decodeSnapshotName(name) : '#',
                 definition: name ? textOf(after) : textOf([head, ...rest]),
             });
         } else {
             names.push(nameOf(head));
             objects.push({
                 kind: 'column',
-                name: `${row.name}.${names.at(-1)}`,
+                table: row.name,
+                name: names.at(-1) as string,
                 definition: textOf(rest),
             });
         }
@@ -157,7 +161,8 @@ export const readSqliteSnapshot: SnapshotReader = async (context) => {
             } else {
                 objects.push({
                     kind,
-                    name: kind === 'index' ? `${row.table}.${row.name}` : row.name,
+                    table: kind === 'view' ? null : row.table,
+                    name: row.name,
                     definition: textOf(tokensOf(row.sql, kind)),
                 });
             }

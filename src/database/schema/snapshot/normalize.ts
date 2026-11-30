@@ -88,11 +88,12 @@ function compareText(a: string, b: string): number {
 }
 
 /**
- * The objects sorted by kind, then name, then definition (so equal keys sort the same way
- * every time).
+ * The objects sorted by kind, then table (none first), then name, then definition (so equal
+ * keys sort the same way every time).
  */
 export function sortSnapshotObjects(objects: SchemaSnapshotObject[]): SchemaSnapshotObject[] {
     return [...objects].sort((a, b) => compareText(a.kind, b.kind) ||
+        compareText(a.table ?? '', b.table ?? '') ||
         compareText(a.name, b.name) ||
         compareText(a.definition, b.definition));
 }

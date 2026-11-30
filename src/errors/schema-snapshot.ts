@@ -3,7 +3,8 @@ import { TypeormExtensionError } from './base';
 
 function buildMessage(differences: SchemaSnapshotDifference[]): string {
     const lines = differences.map((difference) => {
-        const head = `${difference.kind} ${difference.name}: ${difference.type}`;
+        const table = difference.table === null ? '' : ` on ${difference.table}`;
+        const head = `${difference.kind} ${difference.name}${table}: ${difference.type}`;
 
         if (difference.type === 'changed') {
             return `${head}\n  expected: ${difference.expected}\n  actual:   ${difference.actual}`;
