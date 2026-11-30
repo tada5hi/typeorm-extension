@@ -5,7 +5,7 @@ import {
     expect,
     it,
 } from 'vitest';
-import type { SchemaSnapshot } from '../../../src';
+import type { SchemaSnapshot, SchemaSnapshotOptions } from '../../../src';
 import { compareSchemaSnapshots, getSchemaSnapshot } from '../../../src';
 import type { IntegrationDriver } from '../../data/typeorm/integration';
 import {
@@ -14,6 +14,7 @@ import {
     useIntegrationDriver,
 } from '../../data/typeorm/integration';
 import { SNAPSHOT_PROBES } from '../../data/typeorm/snapshot-probes';
+import { postgresSchemaScript } from '../../data/typeorm/snapshot-probes/postgres';
 
 const driver = useIntegrationDriver();
 
@@ -31,12 +32,16 @@ type ProbeScope = {
     session: string[],
 };
 
-const POSTGRES_SCOPE: ProbeScope = {
-    drop: [`DROP SCHEMA IF EXISTS ${SCOPE} CASCADE`],
-    create: [`CREATE SCHEMA ${SCOPE}`],
-    options: { schema: SCOPE },
-    session: [`SET search_path TO ${SCOPE}`],
-};
+function postgresScope(schema: string): ProbeScope {
+    return {
+        drop: [`DROP SCHEMA IF EXISTS ${schema} CASCADE`],
+        create: [`CREATE SCHEMA ${schema}`],
+        options: { schema },
+        session: [`SET search_path TO ${schema}`],
+    };
+}
+
+const POSTGRES_SCOPE = postgresScope(SCOPE);
 
 const MYSQL_SCOPE: ProbeScope = {
     drop: [`DROP DATABASE IF EXISTS ${SCOPE}`],
@@ -92,7 +97,11 @@ async function admin(statements: string[], tolerant: boolean) {
 /**
  * Run a probe script in an empty scope and snapshot it.
  */
-async function build(scope: ProbeScope, statements: string[]): Promise<SchemaSnapshot> {
+async function build(
+    scope: ProbeScope,
+    statements: string[],
+    options: Omit<SchemaSnapshotOptions, 'queryRunner'> = {},
+): Promise<SchemaSnapshot> {
     await admin(scope.drop, true);
     await admin(scope.create, false);
 
@@ -107,7 +116,7 @@ async function build(scope: ProbeScope, statements: string[]): Promise<SchemaSna
             await queryRunner.query(statement);
         }
 
-        return await getSchemaSnapshot(dataSource, { queryRunner });
+        return await getSchemaSnapshot(dataSource, { ...options, queryRunner });
     } finally {
         try {
             await queryRunner.release();
@@ -148,5 +157,117 @@ describe.runIf(supportsSchemaSnapshot(driver))(`src/database/schema/snapshot (${
                 }
             });
         }
+    });
+
+    describe.runIf(driver === 'postgres')('postgres', () => {
+        const other = postgresScope(`${SCOPE}_b`);
+
+        afterAll(async () => {
+            await admin([...POSTGRES_SCOPE.drop, ...other.drop], true);
+        });
+
+        it('snapshots an empty schema', async () => {
+            const snapshot = await build(POSTGRES_SCOPE, []);
+            // extensions belong to the database (on a fresh one: none besides plpgsql)
+            const dataSource = new DataSource(createIntegrationDataSourceOptions());
+
+            await dataSource.initialize();
+
+            try {
+                const rows = await dataSource.query('SELECT extname FROM pg_extension WHERE extname <> \'plpgsql\' ORDER BY extname') as { extname: string }[];
+
+                expect(snapshot).toEqual({
+                    objects: rows.map((row) => ({
+                        kind: 'extension',
+                        table: null,
+                        name: row.extname,
+                        definition: '',
+                    })),
+                });
+            } finally {
+                await dataSource.destroy();
+            }
+        });
+
+        it('identical DDL in two schemas', async () => {
+            const a = await build(POSTGRES_SCOPE, postgresSchemaScript(`${SCOPE}.`));
+            const b = await build(other, postgresSchemaScript(`${SCOPE}_b.`));
+
+            expect(compareSchemaSnapshots(a, b)).toEqual([]);
+            expect(a.objects.map((object) => object.kind)).toEqual(expect.arrayContaining([
+                'column',
+                'constraint',
+                'index',
+                'comment',
+                'view',
+                'trigger',
+                'routine',
+                'sequence',
+                'type',
+            ]));
+        });
+
+        it('ignoreTables drops dependents', async () => {
+            const snapshot = await build(POSTGRES_SCOPE, [
+                'CREATE FUNCTION bump() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$',
+                'CREATE TABLE legacy (id serial PRIMARY KEY, n int CONSTRAINT legacy_n CHECK (n > 0))',
+                'CREATE INDEX legacy_n_index ON legacy (n)',
+                'CREATE TRIGGER legacy_bump BEFORE INSERT ON legacy FOR EACH ROW EXECUTE FUNCTION bump()',
+                'COMMENT ON TABLE legacy IS \'old\'',
+                'COMMENT ON COLUMN legacy.n IS \'n\'',
+                'CREATE TABLE kept (legacy_id int CONSTRAINT kept_legacy REFERENCES legacy (id))',
+            ], { ignoreTables: ['legacy'] });
+
+            expect(snapshot.objects.filter((object) => object.table === 'legacy' || (object.table === null && object.name.startsWith('legacy')))).toEqual([]);
+            expect(snapshot.objects).toContainEqual({
+                kind: 'constraint',
+                table: 'kept',
+                name: 'kept_legacy',
+                definition: 'FOREIGN KEY (legacy_id) REFERENCES legacy(id)',
+            });
+            expect(snapshot.objects).toContainEqual(expect.objectContaining({ kind: 'routine', name: 'bump()' }));
+        });
+
+        it('leaves the session as it was', async () => {
+            await admin(POSTGRES_SCOPE.drop, true);
+            await admin(POSTGRES_SCOPE.create, false);
+
+            const dataSource = new DataSource(createIntegrationDataSourceOptions([], POSTGRES_SCOPE.options));
+
+            await dataSource.initialize();
+
+            const queryRunner = dataSource.createQueryRunner();
+            const read = async (sql: string) => Object.values((await queryRunner.query(sql))[0])[0];
+
+            try {
+                await queryRunner.query(`SET search_path TO public, ${SCOPE}`);
+                await queryRunner.startTransaction();
+                await queryRunner.query(`CREATE TABLE ${SCOPE}.pending (id int)`);
+
+                const transaction = await read('SELECT txid_current()');
+                const snapshot = await getSchemaSnapshot(dataSource, { queryRunner });
+
+                expect(snapshot.objects).toContainEqual({
+                    kind: 'column',
+                    table: 'pending',
+                    name: 'id',
+                    definition: 'integer',
+                });
+                expect(await read('SHOW search_path')).toBe(`public, ${SCOPE}`);
+                expect(queryRunner.isTransactionActive).toBe(true);
+                // neither committed nor rolled back: the same transaction goes on
+                expect(await read('SELECT txid_current()')).toBe(transaction);
+
+                await queryRunner.rollbackTransaction();
+
+                expect(await read(`SELECT to_regclass('${SCOPE}.pending')::text`)).toBeNull();
+            } finally {
+                try {
+                    await queryRunner.release();
+                } finally {
+                    await dataSource.destroy();
+                }
+            }
+        });
     });
 });
