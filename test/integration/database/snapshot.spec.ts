@@ -142,8 +142,11 @@ describe.runIf(supportsSchemaSnapshot(driver))(`src/database/schema/snapshot (${
     });
 
     afterEach(async () => {
-        await drop();
-        await destroy();
+        try {
+            await drop();
+        } finally {
+            await destroy();
+        }
     });
 
     it('chain and baseline produce equal snapshots', async () => {
