@@ -219,6 +219,18 @@ describe('database/schema/snapshot/sqlite', () => {
         expect(compareSchemaSnapshots(first, await read())).toEqual([]);
     });
 
+    it('reads a renamed column as if it had been created so', async () => {
+        // sqlite rewrites the stored text, the check and the index included
+        expect(await differences(
+            [
+                'CREATE TABLE t (a integer NOT NULL, b text, CHECK (a > 0))',
+                'CREATE INDEX i ON t (a)',
+                'ALTER TABLE t RENAME COLUMN a TO c',
+            ],
+            ['CREATE TABLE t (c integer NOT NULL, b text, CHECK (c > 0))', 'CREATE INDEX i ON t (c)'],
+        )).toEqual([]);
+    });
+
     it('column order does not count', async () => {
         expect(await differences(
             ['CREATE TABLE t (a integer, b text)'],
