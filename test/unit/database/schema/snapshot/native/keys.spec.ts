@@ -111,15 +111,20 @@ describe('database/schema/snapshot/native/keys', () => {
         });
     });
 
-    it('records no definition for mysql primary key rows', () => {
-        const keys = normalizeKeyRows([{
+    it('records the direction of mysql primary key parts, ascending implicit or explicit alike', () => {
+        const definition = (descending: (number | string | null | undefined)[]) => normalizeKeyRows(descending.map((value, i) => ({
             table: 't',
             name: 'PRIMARY',
             kind: 'p',
-            column: 'id',
-        }]);
+            column: ['a', 'b'][i],
+            descending: value,
+        }))).get('t')?.definitions.get('PRIMARY');
 
-        expect(keys.get('t')?.definitions.size).toBe(0);
+        expect(definition([0, 0])).toBe('PRIMARY KEY (a, b)');
+        expect(definition([undefined, null])).toBe('PRIMARY KEY (a, b)');
+        expect(definition([1, 0])).toBe('PRIMARY KEY (a DESC, b)');
+        expect(definition(['1', 0])).toBe('PRIMARY KEY (a DESC, b)');
+        expect(buildKeyStatement('mysql')?.sql).toContain('CASE WHEN collation = \'D\' THEN 1 ELSE 0 END AS `descending`');
     });
 
     it('keeps the row order of the key columns', () => {

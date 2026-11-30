@@ -18,6 +18,10 @@ type IndexRow = {
     table: string,
     name: string,
     definition?: string | null,
+    /**
+     * The key columns of a postgres or cockroachdb index in key order, an expression part as null.
+     */
+    columns?: (string | null)[] | null,
     column?: string | null,
     expression?: string | null,
     length?: number | string | null,
@@ -63,7 +67,12 @@ export function buildIndexStatement(
         case 'cockroachdb': {
             return {
                 // pg_index, not pg_indexes: cockroachdb names every primary index `primary`, which no regclass cast resolves
-                sql: 'SELECT t.relname AS "table", ci.relname AS "name", pg_catalog.pg_get_indexdef(ci.oid) AS "definition" ' +
+                // the key columns are the first indnkeyatts of indkey (INCLUDE / STORING columns follow), 0 an expression
+                sql: 'SELECT t.relname AS "table", ci.relname AS "name", pg_catalog.pg_get_indexdef(ci.oid) AS "definition", ' +
+                    'ARRAY(SELECT a.attname::text FROM unnest(x.indkey) WITH ORDINALITY AS k(attnum, ord) ' +
+                    'LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid = x.indrelid AND a.attnum = k.attnum AND k.attnum <> 0 ' +
+                    'WHERE k.ord <= x.indnkeyatts ORDER BY k.ord) AS "columns", ' +
+                    'pg_catalog.pg_get_expr(x.indpred, x.indrelid) AS "where" ' +
                     'FROM pg_catalog.pg_index x ' +
                     'JOIN pg_catalog.pg_class ci ON ci.oid = x.indexrelid ' +
                     'JOIN pg_catalog.pg_class t ON t.oid = x.indrelid ' +
@@ -148,49 +157,9 @@ export function stripIndexQualifier(definition: string): string {
 }
 
 /**
- * Reduce the key list of a postgres index definition to its plain column names. Expression
- * parts contribute no name.
- */
-function readPostgresColumns(definition: string): string[] {
-    const start = definition.indexOf(' USING ');
-    const open = definition.indexOf('(', start);
-    let depth = 0;
-    const parts: string[] = [];
-    let current = '';
-
-    for (let i = open + 1; i < definition.length; i++) {
-        const char = definition[i];
-
-        if (char === '(') {
-            depth++;
-        } else if (char === ')') {
-            if (depth === 0) {
-                break;
-            }
-
-            depth--;
-        }
-
-        if (char === ',' && depth === 0) {
-            parts.push(current);
-            current = '';
-        } else {
-            current += char;
-        }
-    }
-
-    parts.push(current);
-
-    return parts
-        .map((part) => part.trim())
-        .map((part) => /^("?)([A-Za-z_][\w$]*)\1(?:\s+(?:ASC|DESC|NULLS\s+(?:FIRST|LAST)|\w+_ops))*$/i.exec(part))
-        .filter((match): match is RegExpExecArray => match !== null)
-        .map((match) => match[2]);
-}
-
-/**
  * Normalize the rows of a native index statement into snapshot indexes per table.
- * A postgres definition loses its `ON <schema>.` qualifier (cockroachdb: `ON <database>.<schema>.`) and `isUnique` / `where` come from it;
+ * A postgres definition loses its `ON <schema>.` qualifier (cockroachdb: `ON <database>.<schema>.`) and `isUnique` comes from it,
+ * the key columns from `indkey` and `where` from `pg_get_expr(indpred)`;
  * mysql parts are folded per index in `seq_in_index` order (row order), a prefix part keeps its length (`a(10)`),
  * a descending part gets `DESC`, and the index type and an invisible (mysql) or ignored (mariadb) index follow.
  * Mssql and oracle rows are folded the same way: the definition is the index type, the key parts (an
@@ -207,13 +176,12 @@ export function normalizeIndexRows(
     if (type === 'postgres' || type === 'cockroachdb') {
         for (const row of rows) {
             const definition = stripIndexQualifier(row.definition as string);
-            const where = /\sWHERE\s(.*)$/s.exec(definition);
 
             push(result, row.table, {
                 name: row.name,
-                columns: readPostgresColumns(definition),
+                columns: (row.columns ?? []).filter((column): column is string => typeof column === 'string'),
                 isUnique: /^CREATE UNIQUE INDEX /i.test(definition),
-                where: where ? where[1] : null,
+                where: row.where ?? null,
                 kind: null,
                 definition,
             });

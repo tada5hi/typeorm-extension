@@ -1,6 +1,6 @@
 import type { DataSourceOptions, QueryRunner } from 'typeorm';
 import type { CatalogueStatement, NativeKey, NativeKeys } from './types';
-import { readCatalogue, useSource } from './catalogue';
+import { flag, readCatalogue, useSource } from './catalogue';
 import { stripIndexQualifier } from './indices';
 
 /**
@@ -13,6 +13,10 @@ type KeyRow = {
     kind: string,
     columns?: string[] | null,
     column?: string | null,
+    /**
+     * Whether a mysql or mariadb primary key part is descending (`statistics.collation` `D`).
+     */
+    descending?: number | string | boolean | null,
     definition?: string | null,
     deferrable?: string | null,
 };
@@ -27,8 +31,9 @@ type KeyRow = {
  * every unique index as a unique constraint, an expression part as a dropped column, which is left
  * out; its definition is the index definition, which keeps the expression, `STORING` and
  * `NOT VISIBLE` (`pg_get_constraintdef` drops them). Mysql and mariadb
- * list the `PRIMARY` index in `seq_in_index` order: a unique constraint there is a unique index,
- * which the index reader keeps in order.
+ * list the `PRIMARY` index in `seq_in_index` order with the direction of each part (InnoDB keeps
+ * `PRIMARY KEY (a DESC)`): a unique constraint there is a unique index, which the index reader
+ * keeps in order.
  */
 export function buildKeyStatement(
     type: DataSourceOptions['type'],
@@ -60,7 +65,8 @@ export function buildKeyStatement(
         case 'mariadb': {
             return {
                 sql: [
-                    'SELECT table_name AS `table`, index_name AS `name`, \'p\' AS `kind`, column_name AS `column`',
+                    'SELECT table_name AS `table`, index_name AS `name`, \'p\' AS `kind`, column_name AS `column`,',
+                    'CASE WHEN collation = \'D\' THEN 1 ELSE 0 END AS `descending`',
                     'FROM information_schema.statistics',
                     'WHERE table_schema = DATABASE() AND index_name = \'PRIMARY\'',
                     'ORDER BY table_name, seq_in_index',
@@ -76,10 +82,13 @@ export function buildKeyStatement(
 
 /**
  * Fold constraint rows into the primary key, the unique constraints (columns in row order)
- * and the constraint definitions per table.
+ * and the constraint definitions per table. A primary key read per column (mysql, mariadb)
+ * gets the definition `PRIMARY KEY (a DESC, b)`: an ascending part, implicit or explicit,
+ * reads the same.
  */
 export function normalizeKeyRows(rows: KeyRow[]): Map<string, NativeKeys> {
     const result = new Map<string, NativeKeys>();
+    const parts = new Map<NativeKeys, string[]>();
 
     for (const row of rows) {
         const keys = result.get(row.table) ?? { uniques: new Map<string, NativeKey>(), definitions: new Map<string, string>() };
@@ -114,6 +123,19 @@ export function normalizeKeyRows(rows: KeyRow[]): Map<string, NativeKeys> {
             key.columns.push(...row.columns);
         } else if (row.column) {
             key.columns.push(row.column);
+
+            if (row.kind === 'p') {
+                const list = parts.get(keys) ?? [];
+
+                list.push(flag(row.descending) ? `${row.column} DESC` : row.column);
+                parts.set(keys, list);
+            }
+        }
+    }
+
+    for (const [keys, list] of parts) {
+        if (keys.primary) {
+            keys.definitions.set(keys.primary.name, `PRIMARY KEY (${list.join(', ')})`);
         }
     }
 

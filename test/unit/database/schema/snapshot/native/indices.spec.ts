@@ -84,21 +84,26 @@ describe('database/schema/snapshot/native/indices', () => {
                 table: 't',
                 name: 'plain',
                 definition: 'CREATE INDEX plain ON public.t USING btree (a)',
+                columns: ['a'],
             },
             {
                 table: 't',
                 name: 'multi',
                 definition: 'CREATE UNIQUE INDEX multi ON "my schema".t USING btree (a, b DESC)',
+                columns: ['a', 'b'],
             },
             {
                 table: 't',
                 name: 'expr',
                 definition: 'CREATE UNIQUE INDEX expr ON public.t USING btree (COALESCE(a, \'\'::text), b)',
+                columns: [null, 'b'],
             },
             {
                 table: 't',
                 name: 'part',
                 definition: 'CREATE INDEX part ON public.t USING btree (b DESC) WHERE (a IS NOT NULL)',
+                columns: ['b'],
+                where: '(a IS NOT NULL)',
             },
         ]);
 
@@ -136,6 +141,28 @@ describe('database/schema/snapshot/native/indices', () => {
                 definition: 'CREATE INDEX part ON t USING btree (b DESC) WHERE (a IS NOT NULL)',
             },
         ]);
+    });
+
+    it('takes the key columns and the predicate from the catalogue, not from the definition', () => {
+        const result = normalizeIndexRows('postgres', [
+            {
+                table: 't',
+                name: 'idx WHERE report',
+                definition: 'CREATE INDEX "idx WHERE report" ON public.t USING btree ("order id", b) INCLUDE (c)',
+                columns: ['order id', 'b'],
+                where: null,
+            },
+        ]);
+
+        expect(result.get('t')?.[0]).toMatchObject({ columns: ['order id', 'b'], where: null });
+    });
+
+    it('reads the key columns and the predicate of a postgres index from pg_index', () => {
+        const { sql } = buildIndexStatement('postgres') as { sql: string };
+
+        expect(sql).toContain('unnest(x.indkey) WITH ORDINALITY');
+        expect(sql).toContain('k.ord <= x.indnkeyatts');
+        expect(sql).toContain('pg_get_expr(x.indpred, x.indrelid) AS "where"');
     });
 
     it('strips only the qualifier after the index name', () => {
