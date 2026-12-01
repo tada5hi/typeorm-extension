@@ -194,7 +194,7 @@ chain and then adopts the baseline.
 
 ```typescript
 import { DataSource } from 'typeorm';
-import { expect, it } from 'vitest';
+import { it } from 'vitest';
 import {
     assertSchemaSnapshotsEqual,
     getSchemaSnapshot,
@@ -206,26 +206,48 @@ import { legacyMigrations } from './legacy';
 declare function open(database: string, migrations: any[]): Promise<DataSource>;
 
 it('the baseline matches the chain', async () => {
-    const a = await open('chain', legacyMigrations);
-    await a.runMigrations();
-    const expected = await getSchemaSnapshot(a);
+    const withDataSource = async <T>(
+        database: string,
+        migrations: any[],
+        fn: (dataSource: DataSource) => Promise<T>,
+    ): Promise<T> => {
+        const dataSource = await open(database, migrations);
 
-    const b = await open('fresh', [Baseline1795000000000]);
-    await runDatabaseMigrations(b);
-    assertSchemaSnapshotsEqual(expected, await getSchemaSnapshot(b));
+        try {
+            return await fn(dataSource);
+        } finally {
+            await dataSource.destroy();
+        }
+    };
+
+    const expected = await withDataSource('chain', legacyMigrations, async (dataSource) => {
+        await dataSource.runMigrations();
+
+        return getSchemaSnapshot(dataSource);
+    });
+
+    const fresh = await withDataSource('fresh', [Baseline1795000000000], async (dataSource) => {
+        await runDatabaseMigrations(dataSource);
+
+        return getSchemaSnapshot(dataSource);
+    });
+
+    assertSchemaSnapshotsEqual(expected, fresh);
 
     // C: legacy chain first, then the runner adopts the baseline
-    const c = await open('adopted', legacyMigrations);
-    await c.runMigrations();
-    await c.destroy();
+    await withDataSource('adopted', legacyMigrations, (dataSource) => dataSource.runMigrations());
 
-    const adopted = await open('adopted', [Baseline1795000000000]);
-    await runDatabaseMigrations(adopted);
-    assertSchemaSnapshotsEqual(expected, await getSchemaSnapshot(adopted));
+    const adopted = await withDataSource('adopted', [Baseline1795000000000], async (dataSource) => {
+        await runDatabaseMigrations(dataSource);
+
+        return getSchemaSnapshot(dataSource);
+    });
+
+    assertSchemaSnapshotsEqual(expected, adopted);
 });
 ```
 
-`ignoreTables` leaves tables out with every object belonging to them. The migrations table and the typeorm metadata
+`ignoreTables` leaves tables out with their indexes, constraints, comments and triggers (see the exceptions below). The migrations table and the typeorm metadata
 table are always left out.
 
 | Driver                  | Read through                                                                                  |
@@ -238,7 +260,7 @@ table are always left out.
 
 - Postgres needs a `pg_dump` of the server's major version or newer. The `command` option replaces the executable, for
   example `command: ['docker', 'run', '--rm', '--network', 'host', '-e', 'PGPASSWORD', 'postgres:18-alpine', 'pg_dump']`.
-  The password reaches `pg_dump` only through `PGPASSWORD`. `ssl` sets `PGSSLMODE=require`. Certificate options go
+  The password reaches `pg_dump` only through `PGPASSWORD`. `ssl` sets `PGSSLMODE=require`, unless the process already has a `PGSSLMODE`, which wins. Certificate options go
   through the `PG*` environment variables of the process.
 - Read the snapshot as the schema owner or an admin. Objects the user can not see are not listed: `SHOW` on mysql and
   cockroachdb and `pg_dump` filter by privilege.

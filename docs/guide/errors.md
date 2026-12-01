@@ -130,6 +130,6 @@ statement. Its `names` property lists the tables or migrations the refusal is ab
 
 - `differs`: `assertSchemaSnapshotsEqual` found differences. They are on the `differences` property, each with `kind`,
   `name`, `type` (`missing`, `extra` or `changed`) and the `expected` or `actual` definition.
-- `notReadable`: an object kind the reader can not read, such as the packages of a mariadb server. The snapshot is
-  refused instead of returned without it.
-- `toolFailed`: `pg_dump` is missing, failed, or printed output the reader does not understand.
+- `notReadable`: an object kind or output the reader can not read, such as the packages of a mariadb server or
+  `pg_dump` output it does not understand. The snapshot is refused instead of returned without it.
+- `toolFailed`: the external tool could not be started (for example `pg_dump` is missing) or exited with an error.

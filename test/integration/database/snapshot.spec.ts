@@ -175,6 +175,18 @@ describe.runIf(supportsSchemaSnapshot(driver))(`src/database/schema/snapshot (${
         }
     }
 
+    // database A rebuilt from scratch with the legacy chain, so no test depends on another
+    async function chainSnapshot(): Promise<SchemaSnapshot> {
+        await admin([dropStatement('snapshot_a')], true);
+        await admin(['CREATE DATABASE snapshot_a'], false);
+
+        return using('snapshot_a', CHAIN, async (dataSource) => {
+            await dataSource.runMigrations();
+
+            return snapshot(dataSource);
+        });
+    }
+
     beforeAll(reset, 120_000);
 
     afterAll(async () => {
@@ -183,11 +195,7 @@ describe.runIf(supportsSchemaSnapshot(driver))(`src/database/schema/snapshot (${
 
     it('chain, baseline and adopted baseline produce equal snapshots', async () => {
         // A: the legacy chain
-        const expected = await using('snapshot_a', CHAIN, async (dataSource) => {
-            await dataSource.runMigrations();
-
-            return snapshot(dataSource);
-        });
+        const expected = await chainSnapshot();
 
         expect(expected.objects.some((object) => object.kind.toLowerCase() === 'table' && object.name.endsWith('widget'))).toBe(true);
 
@@ -213,7 +221,7 @@ describe.runIf(supportsSchemaSnapshot(driver))(`src/database/schema/snapshot (${
     }, 240_000);
 
     it('names the table of a baseline which lacks a column', async () => {
-        const expected = await using('snapshot_a', [], (dataSource) => snapshot(dataSource));
+        const expected = await chainSnapshot();
 
         await admin([dropStatement('snapshot_b')], true);
         await admin(['CREATE DATABASE snapshot_b'], false);
@@ -236,6 +244,8 @@ describe.runIf(supportsSchemaSnapshot(driver))(`src/database/schema/snapshot (${
     }, 240_000);
 
     it('leaves an ignored table and its index out', async () => {
+        await chainSnapshot();
+
         await using('snapshot_a', [], async (dataSource) => {
             const queryRunner = dataSource.createQueryRunner();
 
