@@ -197,7 +197,7 @@ describe.runIf(supportsSchemaSnapshot(driver))(`src/database/schema/snapshot (${
         // A: the legacy chain
         const expected = await chainSnapshot();
 
-        expect(expected.objects.some((object) => object.kind.toLowerCase() === 'table' && object.name.endsWith('widget'))).toBe(true);
+        expect(expected.objects.some((object) => object.kind === 'table' && object.name.endsWith('widget'))).toBe(true);
 
         // B: a fresh install from the baseline
         const installed = await using('snapshot_b', [Baseline1720000000003], async (dataSource) => {
@@ -235,7 +235,7 @@ describe.runIf(supportsSchemaSnapshot(driver))(`src/database/schema/snapshot (${
         const differences = compareSchemaSnapshots(expected, actual);
 
         expect(differences).toHaveLength(1);
-        expect(differences[0].kind.toLowerCase()).toBe('table');
+        expect(differences[0].kind).toBe('table');
         expect(differences[0]).toMatchObject({ type: 'changed' });
         expect(differences[0].name.endsWith('widget')).toBe(true);
         expect(differences[0].expected).toContain('color');

@@ -7,7 +7,7 @@ export const readSqliteSnapshot: SnapshotReader = async ({ dataSource, isExclude
         tbl_name: string, 
         sql: string 
     }[] = await dataSource.query(
-        'SELECT type, name, tbl_name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE \'sqlite_%\'',
+        'SELECT type, name, tbl_name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE \'sqlite\\_%\' ESCAPE \'\\\'',
     );
 
     return rows

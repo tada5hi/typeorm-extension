@@ -24,6 +24,7 @@ export function buildPgDumpInvocation(
         '--no-owner',
         '--no-privileges',
         `--schema=${quote(schema)}`,
+        '--extension=*',
         ...excluded.map((table) => `--exclude-table=${quote(schema)}.${quote(table)}`),
     ];
     const env: Record<string, string> = {};

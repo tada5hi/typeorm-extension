@@ -15,6 +15,7 @@ describe('database/schema/snapshot/postgres', () => {
         const find = (kind: string, name: string) => objects.find((o) => o.kind === kind && o.name === name);
 
         expect(find('TABLE', 't;x')).toBeDefined();
+        expect(find('EXTENSION', 'pgcrypto')?.definition).toContain('CREATE EXTENSION IF NOT EXISTS pgcrypto');
         expect(find('TABLE', 'user')?.definition).toContain('CREATE TABLE public."user"');
         expect(find('FK CONSTRAINT', 'user user_role_id_fkey')?.definition).toContain('ON DELETE CASCADE');
 
@@ -80,6 +81,7 @@ describe('database/schema/snapshot/postgres', () => {
         expect(invocation.env.PGPASSWORD).toBe('s3cret');
         expect(invocation.args).toContain('--schema-only');
         expect(invocation.args).toContain('--schema="public"');
+        expect(invocation.args).toContain('--extension=*');
     });
 
     it('passes host, port, user and database', () => {

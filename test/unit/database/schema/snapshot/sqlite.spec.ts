@@ -24,6 +24,28 @@ describe('database/schema/snapshot/sqlite', () => {
         await ds.destroy();
     });
 
+    it('keeps user objects whose names only resemble the sqlite_ prefix', async () => {
+        const ds = await build();
+
+        await ds.query('CREATE TABLE sqlitex (id integer)');
+        await ds.query('CREATE TABLE SQLiteConfig (id integer)');
+        await ds.query('CREATE INDEX sqlite1idx ON sqlitex (id)');
+
+        const names = (await getSchemaSnapshot(ds)).objects.map((o) => o.name);
+
+        expect(names).toEqual(expect.arrayContaining(['sqlitex', 'SQLiteConfig', 'sqlite1idx']));
+        expect(names.some((n) => n.startsWith('sqlite_'))).toBe(false);
+        await ds.destroy();
+    });
+
+    it('reports lowercase kinds', async () => {
+        const ds = await build();
+        const { objects } = await getSchemaSnapshot(ds);
+
+        expect(objects.every((o) => o.kind === o.kind.toLowerCase())).toBe(true);
+        await ds.destroy();
+    });
+
     it('leaves out ignored tables with their indexes', async () => {
         const ds = await build();
 

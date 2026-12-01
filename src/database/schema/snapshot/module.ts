@@ -55,7 +55,7 @@ export async function getSchemaSnapshot(
     });
 
     return {
-        objects: [...objects].sort((a, b) => compareText(a.kind, b.kind) ||
+        objects: objects.map((object) => ({ ...object, kind: object.kind.toLowerCase() })).sort((a, b) => compareText(a.kind, b.kind) ||
             compareText(a.name, b.name) ||
             compareText(a.definition, b.definition)),
     };
