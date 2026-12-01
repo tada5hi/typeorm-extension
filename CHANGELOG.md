@@ -18,6 +18,22 @@
 * add create database  template support for postgres ([#1244](https://github.com/tada5hi/typeorm-extension/issues/1244)) ([d4d66d3](https://github.com/tada5hi/typeorm-extension/commit/d4d66d3eeb4477dcc15eacf2bbf4549f36906c01)), closes [#1226](https://github.com/tada5hi/typeorm-extension/issues/1226)
 * **postgres:** allow schema creation for postgres ([#1247](https://github.com/tada5hi/typeorm-extension/issues/1247)) ([986ff58](https://github.com/tada5hi/typeorm-extension/commit/986ff5883865a01c3a57ad742197e08aae80fbc7))
 
+## [4.7.0](https://github.com/tada5hi/typeorm-extension/compare/v4.6.0...v4.7.0) (2026-11-30)
+
+
+### Features
+
+* generate migrations without the default schema qualifier (schemaQualified option) ([8b204df](https://github.com/tada5hi/typeorm-extension/commit/8b204df7c5f5eee111829621074ec9b62a2cabb2))
+* migration runner that plans before it runs, with baselines ([#1522](https://github.com/tada5hi/typeorm-extension/issues/1522)) ([e657a93](https://github.com/tada5hi/typeorm-extension/commit/e657a930c03e08fad573e769d7dfd9bb6993ffaf))
+
+
+### Bug Fixes
+
+* a set env variable that does not parse no longer falls back to its alias ([8b204df](https://github.com/tada5hi/typeorm-extension/commit/8b204df7c5f5eee111829621074ec9b62a2cabb2))
+* **deps:** bump envix to v2, boolean env variables are read case-insensitively and trimmed ([8b204df](https://github.com/tada5hi/typeorm-extension/commit/8b204df7c5f5eee111829621074ec9b62a2cabb2))
+* ignore a DB_LOGGING list with an unknown log level ([#1526](https://github.com/tada5hi/typeorm-extension/issues/1526)) ([7c3c921](https://github.com/tada5hi/typeorm-extension/commit/7c3c921c3c36f498751f987292df6095e571943b)), closes [#1524](https://github.com/tada5hi/typeorm-extension/issues/1524)
+* read int env variables strictly (5432abc, 0x10 or 1e3 count as unset) ([8b204df](https://github.com/tada5hi/typeorm-extension/commit/8b204df7c5f5eee111829621074ec9b62a2cabb2))
+
 ## [4.6.0](https://github.com/tada5hi/typeorm-extension/compare/v4.5.0...v4.6.0) (2026-11-20)
 
 
