@@ -183,6 +183,105 @@ declare it as above.
 - Every refusal is a `MigrationPlanError` (see [Errors](./errors)) whose `names` lists the tables or migrations
   concerned.
 
+### Checking a baseline
+
+A baseline must produce the schema of the chain it replaces. `getSchemaSnapshot` reads the schema of a data source as
+a list of objects with the vendor's own definition text. `compareSchemaSnapshots` lists the differences and
+`assertSchemaSnapshotsEqual` throws a `SchemaSnapshotError` (see [Errors](./errors)). All three are `@experimental`.
+
+Build three databases and compare them in a test: A runs the legacy chain, B installs the baseline fresh, C runs the
+chain and then adopts the baseline.
+
+```typescript
+import { DataSource } from 'typeorm';
+import { it } from 'vitest';
+import {
+    assertSchemaSnapshotsEqual,
+    getSchemaSnapshot,
+    runDatabaseMigrations,
+} from 'typeorm-extension';
+import { Baseline1795000000000 } from './baseline';
+import { legacyMigrations } from './legacy';
+
+declare function open(database: string, migrations: any[]): Promise<DataSource>;
+
+it('the baseline matches the chain', async () => {
+    const withDataSource = async <T>(
+        database: string,
+        migrations: any[],
+        fn: (dataSource: DataSource) => Promise<T>,
+    ): Promise<T> => {
+        const dataSource = await open(database, migrations);
+
+        try {
+            return await fn(dataSource);
+        } finally {
+            await dataSource.destroy();
+        }
+    };
+
+    const expected = await withDataSource('chain', legacyMigrations, async (dataSource) => {
+        await dataSource.runMigrations();
+
+        return getSchemaSnapshot(dataSource);
+    });
+
+    const fresh = await withDataSource('fresh', [Baseline1795000000000], async (dataSource) => {
+        await runDatabaseMigrations(dataSource);
+
+        return getSchemaSnapshot(dataSource);
+    });
+
+    assertSchemaSnapshotsEqual(expected, fresh);
+
+    // C: legacy chain first, then the runner adopts the baseline
+    await withDataSource('adopted', legacyMigrations, (dataSource) => dataSource.runMigrations());
+
+    const adopted = await withDataSource('adopted', [Baseline1795000000000], async (dataSource) => {
+        await runDatabaseMigrations(dataSource);
+
+        return getSchemaSnapshot(dataSource);
+    });
+
+    assertSchemaSnapshotsEqual(expected, adopted);
+});
+```
+
+`ignoreTables` leaves tables out with their indexes, constraints, comments and triggers (see the exceptions below).
+The migrations table and the typeorm metadata table are always left out.
+
+| Driver                  | Read through                                                                                  |
+|-------------------------|-----------------------------------------------------------------------------------------------|
+| postgres                | `pg_dump`, spawned                                                                            |
+| mysql, mariadb          | `SHOW CREATE`, in process                                                                     |
+| better-sqlite3          | `sqlite_master`                                                                               |
+| cockroachdb             | `SHOW CREATE ALL TABLES/TYPES/SCHEMAS`, plus `SHOW CREATE` per routine and trigger            |
+| mssql, oracle, mongodb  | refused with a `DriverError`                                                                  |
+
+- Postgres needs `pg_dump` 14 or newer, and of the server's major version or newer. The `command` option replaces the
+  executable, for example
+  `command: ['docker', 'run', '--rm', '--network', 'host', '-e', 'PGPASSWORD', 'postgres:18-alpine', 'pg_dump']`.
+  The password reaches `pg_dump` only through `PGPASSWORD`. `ssl` sets `PGSSLMODE=require`, unless the process
+  already has a `PGSSLMODE`, which wins. Certificate options go through the `PG*` environment variables of the
+  process.
+- Postgres reads the data source's schema (default `public`) plus the installed extensions. A type, function or table
+  the chain creates in another schema is not compared. cockroachdb and mysql read the whole database.
+- Read the snapshot as the schema owner or an admin. Objects the user can not see are not listed: `SHOW` on mysql and
+  cockroachdb and `pg_dump` filter by privilege.
+- Definitions are the vendor's text verbatim. The exceptions are the mysql and mariadb `DEFINER`, the table
+  `AUTO_INCREMENT` counter and the event `STARTS` time, and the own-database qualifier on cockroachdb (a string literal
+  containing `<db>.<schema>` is rewritten too).
+- The snapshot is designed to report a spurious difference rather than miss a real one. What it does not compare is
+  listed below. Spurious differences:
+  - Column order: a chain's `ADD COLUMN` appends, a baseline can list the column elsewhere.
+  - better-sqlite3 keeps the `CREATE` text as written, so an altered table reads differently from a fresh one.
+  - mysql `DEFINER` in role or `CURRENT_USER` form, and the trigger table case under `lower_case_table_names`.
+- An ignored table does not take everything with it: its owned sequence (postgres, and `migrations_id_seq` on
+  cockroachdb) and the views over it stay in the snapshot.
+- mysql and mariadb `sql_mode`, and the character set of routines and triggers, are not compared. Only the statement
+  text is.
+- A mariadb server with packages refuses the snapshot with `SchemaSnapshotError.notReadable`.
+
 ### Transactions
 
 - `all`: the legacy migrations and the baseline row run in one transaction, the pending migrations in a second one.
