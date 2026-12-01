@@ -183,6 +183,78 @@ declare it as above.
 - Every refusal is a `MigrationPlanError` (see [Errors](./errors)) whose `names` lists the tables or migrations
   concerned.
 
+### Checking a baseline
+
+A baseline must produce the schema of the chain it replaces. `getSchemaSnapshot` reads the schema of a data source as
+a list of objects with the vendor's own definition text. `compareSchemaSnapshots` lists the differences and
+`assertSchemaSnapshotsEqual` throws a `SchemaSnapshotError` (see [Errors](./errors)). All three are `@experimental`.
+
+Build three databases and compare them in a test: A runs the legacy chain, B installs the baseline fresh, C runs the
+chain and then adopts the baseline.
+
+```typescript
+import { DataSource } from 'typeorm';
+import { expect, it } from 'vitest';
+import {
+    assertSchemaSnapshotsEqual,
+    getSchemaSnapshot,
+    runDatabaseMigrations,
+} from 'typeorm-extension';
+import { Baseline1795000000000 } from './baseline';
+import { legacyMigrations } from './legacy';
+
+declare function open(database: string, migrations: any[]): Promise<DataSource>;
+
+it('the baseline matches the chain', async () => {
+    const a = await open('chain', legacyMigrations);
+    await a.runMigrations();
+    const expected = await getSchemaSnapshot(a);
+
+    const b = await open('fresh', [Baseline1795000000000]);
+    await runDatabaseMigrations(b);
+    assertSchemaSnapshotsEqual(expected, await getSchemaSnapshot(b));
+
+    // C: legacy chain first, then the runner adopts the baseline
+    const c = await open('adopted', legacyMigrations);
+    await c.runMigrations();
+    await c.destroy();
+
+    const adopted = await open('adopted', [Baseline1795000000000]);
+    await runDatabaseMigrations(adopted);
+    assertSchemaSnapshotsEqual(expected, await getSchemaSnapshot(adopted));
+});
+```
+
+`ignoreTables` leaves tables out with every object belonging to them. The migrations table and the typeorm metadata
+table are always left out.
+
+| Driver                  | Read through                                                                                  |
+|-------------------------|-----------------------------------------------------------------------------------------------|
+| postgres                | `pg_dump`, spawned                                                                            |
+| mysql, mariadb          | `SHOW CREATE`, in process                                                                     |
+| better-sqlite3          | `sqlite_master`                                                                               |
+| cockroachdb             | `SHOW CREATE ALL TABLES/TYPES/SCHEMAS`, plus `SHOW CREATE` per routine and trigger            |
+| mssql, oracle, mongodb  | refused with a `DriverError`                                                                  |
+
+- Postgres needs a `pg_dump` of the server's major version or newer. The `command` option replaces the executable, for
+  example `command: ['docker', 'run', '--rm', '--network', 'host', '-e', 'PGPASSWORD', 'postgres:18-alpine', 'pg_dump']`.
+  The password reaches `pg_dump` only through `PGPASSWORD`. `ssl` sets `PGSSLMODE=require`. Certificate options go
+  through the `PG*` environment variables of the process.
+- Read the snapshot as the schema owner or an admin. Objects the user can not see are not listed: `SHOW` on mysql and
+  cockroachdb and `pg_dump` filter by privilege.
+- Definitions are the vendor's text verbatim. The exceptions are the mysql and mariadb `DEFINER`, the table
+  `AUTO_INCREMENT` counter and the event `STARTS` time, and the own-database qualifier on cockroachdb (a string literal
+  containing `<db>.<schema>` is rewritten too).
+- The snapshot has no false equal, but it has spurious differences:
+  - Column order: a chain's `ADD COLUMN` appends, a baseline can list the column elsewhere.
+  - better-sqlite3 keeps the `CREATE` text as written, so an altered table reads differently from a fresh one.
+  - mysql `DEFINER` in role or `CURRENT_USER` form, and the trigger table case under `lower_case_table_names`.
+- An ignored table does not take everything with it: its owned sequence (postgres, and `migrations_id_seq` on
+  cockroachdb) and the views over it stay in the snapshot.
+- mysql and mariadb `sql_mode`, and the character set of routines and triggers, are not compared. Only the statement
+  text is.
+- A mariadb server with packages refuses the snapshot with `SchemaSnapshotError.notReadable`.
+
 ### Transactions
 
 - `all`: the legacy migrations and the baseline row run in one transaction, the pending migrations in a second one.

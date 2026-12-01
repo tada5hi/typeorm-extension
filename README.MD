@@ -1050,13 +1050,14 @@ docs site has the signatures and option types.
 |------|---------|-----------|
 | Database | `createDatabase`, `dropDatabase`, `checkDatabase`, `synchronizeDatabaseSchema`, `generateMigration` | [Database](https://typeorm-extension.tada5hi.net/guide/database-api-reference.html) |
 | Schema | `getSchemaDrift`, `assertSchemaMatchesMetadata`, `renameIndex`, `renameForeignKey`, `changeColumnType`, `withForeignKeyChecksDisabled` | [Database](https://typeorm-extension.tada5hi.net/guide/database-api-reference.html#getschemadrift) |
+| Schema snapshot (`@experimental`) | `getSchemaSnapshot`, `compareSchemaSnapshots`, `assertSchemaSnapshotsEqual` | [Migrations](https://typeorm-extension.tada5hi.net/guide/migrations.html#checking-a-baseline) |
 | Locks | `withDatabaseLock`, `withLockedEntity`, `isRowLockSupported` | [Database](https://typeorm-extension.tada5hi.net/guide/database-api-reference.html#withdatabaselock) |
 | Error classification | `isDatabaseUniqueViolationError`, `isDatabaseForeignKeyViolationError`, `isDatabaseLockConflictError`, `readDatabaseErrorCode` | [Database](https://typeorm-extension.tada5hi.net/guide/database-api-reference.html#isdatabaseuniqueviolationerror) |
 | Data source | `setDataSource`, `useDataSource`, `hasDataSource`, `unsetDataSource`, `setDataSourceOptions`, `useDataSourceOptions`, `buildDataSourceOptions`, `findDataSource`, `findDataSourceOptions`, `hasEnvDataSourceOptions`, `assertEnvDataSourceOptions` | [DataSource](https://typeorm-extension.tada5hi.net/guide/datasource-api-reference.html) |
 | Seeding | `runSeeder`, `runSeeders`, `Seeder`, `setSeederFactory`, `useSeederFactory`, `useSeederFactoryManager`, `resetSeederFactoryManager`, `resolveSeederConfig` | [Seeding](https://typeorm-extension.tada5hi.net/guide/seeding-api-reference.html) |
 | Environment | `useEnv`, `resetEnv` (reads the `TYPEORM_*` / `DB_*` variables) | |
 | Entity helpers (experimental) | `getEntityName`, `getEntityMetadata`, `getEntityPropertyNames`, `validateEntityJoinColumns`, `isEntityUnique` | [Entity](https://typeorm-extension.tada5hi.net/guide/entity-api-reference.html) |
-| Errors | `TypeormExtensionError`, `DriverError`, `OptionsError`, `SchemaDriftError`, `SchemaAlterationError`, `DatabaseLockError`, `EntityMetadataError`, `EntityRelationLookupError` | [Database](https://typeorm-extension.tada5hi.net/guide/database-api-reference.html) |
+| Errors | `TypeormExtensionError`, `DriverError`, `OptionsError`, `SchemaDriftError`, `SchemaSnapshotError`, `SchemaAlterationError`, `DatabaseLockError`, `EntityMetadataError`, `EntityRelationLookupError` | [Database](https://typeorm-extension.tada5hi.net/guide/database-api-reference.html) |
 
 ## Notes
 
