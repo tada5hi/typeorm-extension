@@ -5,7 +5,7 @@ import type { ToolInvocation } from '../core/types';
 /**
  * Run an external tool without a shell and return its stdout.
  */
-export function runTool(invocation: ToolInvocation, tool: string): Promise<string> {
+export function runTool(invocation: ToolInvocation, tool: string, hint = 'install it or pass the command option'): Promise<string> {
     return new Promise((resolve, reject) => {
         execFile(
             invocation.file,
@@ -25,7 +25,7 @@ export function runTool(invocation: ToolInvocation, tool: string): Promise<strin
                 if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
                     reject(SchemaSnapshotError.toolFailed(
                         tool,
-                        'not found: install the postgresql client matching the server major version, or pass the command option',
+                        `not found: ${hint}`,
                     ));
 
                     return;

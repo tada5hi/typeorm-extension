@@ -29,8 +29,42 @@ describe('database/schema/snapshot/postgres', () => {
         expect(objects.every((o) => !o.definition.startsWith('--') && !o.definition.endsWith('--'))).toBe(true);
     });
 
-    it('keeps the access method settings in a definition', () => {
-        expect(parsePgDump(fixture).some((o) => o.definition.includes('SET default_table_access_method'))).toBe(true);
+    it('attaches the access method settings to the following object', () => {
+        const objects = parsePgDump(fixture);
+
+        expect(objects.find((o) => o.kind === 'TABLE' && o.name === 'role')?.definition)
+            .toMatch(/^SET default_tablespace = '';\nSET default_table_access_method = heap;\n+CREATE TABLE/);
+        expect(objects.find((o) => o.name === 'migrations_id_seq')?.definition).not.toContain('SET default_');
+    });
+
+    it('fails closed on output without headers or with a malformed header', () => {
+        expect(() => parsePgDump('nothing here')).toThrow(SchemaSnapshotError);
+        expect(() => parsePgDump(fixture.replace('; Owner: -', '; Owner'))).toThrow(SchemaSnapshotError);
+    });
+
+    it('parses a CRLF dump like an LF one', () => {
+        expect(parsePgDump(fixture.replace(/\n/g, '\r\n'))).toEqual(parsePgDump(fixture));
+    });
+
+    it('parses a name containing a colon and space', () => {
+        const dump = '--\n-- Name: a: b; Type: TABLE; Schema: public; Owner: -\n--\n\nCREATE TABLE public."a: b" ();\n';
+
+        expect(parsePgDump(dump)).toEqual([{
+            kind: 'TABLE',
+            name: 'a: b',
+            definition: 'CREATE TABLE public."a: b" ();',
+        }]);
+    });
+
+    it('strips password parameters from the url', () => {
+        const { args } = buildPgDumpInvocation(
+            { url: 'postgres://u:p@h/db?sslpassword=k1&sslmode=require&Password=k2' } as any,
+            'public',
+            [],
+        );
+
+        expect(args.join(' ')).not.toMatch(/k1|k2/);
+        expect(args.join(' ')).toContain('sslmode=require');
     });
 
     it('builds an invocation without the password on the command line', () => {
@@ -124,6 +158,6 @@ describe('database/schema/snapshot/postgres', () => {
             args: [], 
             env: {}, 
         }, 'pg_dump'))
-            .rejects.toThrow(/command/);
+            .rejects.toThrow(/pg_dump.*command/s);
     });
 });
