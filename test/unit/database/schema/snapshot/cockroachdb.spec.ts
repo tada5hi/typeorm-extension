@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import type { DataSource } from 'typeorm';
 import {
     keyCockroachStatement,
     normalizeCockroachDefinition,
+    readCockroachSnapshot,
 } from '../../../../../src/database/schema/snapshot/cockroachdb';
 
 describe('database/schema/snapshot/cockroachdb', () => {
@@ -16,14 +18,6 @@ describe('database/schema/snapshot/cockroachdb', () => {
             .toEqual({ kind: 'TYPE', name: 'public.mood' });
         expect(keyCockroachStatement('CREATE SCHEMA other;'))
             .toEqual({ kind: 'SCHEMA', name: 'other' });
-        expect(keyCockroachStatement('COMMENT ON TABLE public.user IS \'users\';'))
-            .toEqual({ kind: 'COMMENT ON TABLE', name: 'public.user' });
-        expect(keyCockroachStatement('COMMENT ON COLUMN public.user.name IS \'n\';'))
-            .toEqual({ kind: 'COMMENT ON COLUMN', name: 'public.user.name' });
-        expect(keyCockroachStatement('COMMENT ON INDEX public.user@idx IS \'i\';'))
-            .toEqual({ kind: 'COMMENT ON INDEX', name: 'public.user@idx' });
-        expect(keyCockroachStatement('COMMENT ON CONSTRAINT c ON public.user IS \'c\';'))
-            .toEqual({ kind: 'COMMENT ON CONSTRAINT', name: 'c ON public.user' });
         expect(keyCockroachStatement('ALTER TABLE public."user" ADD CONSTRAINT user_role_id_fkey FOREIGN KEY (role_id) REFERENCES public."role"(id) ON DELETE CASCADE;'))
             .toEqual({ kind: 'FK CONSTRAINT', name: 'public."user" user_role_id_fkey' });
     });
@@ -47,5 +41,77 @@ describe('database/schema/snapshot/cockroachdb', () => {
         expect(normalizeCockroachDefinition('FROM xa.public.t', 'a')).toBe('FROM xa.public.t');
         // accepted residual risk: a string literal holding "<db>.<schema>" is rewritten too
         expect(normalizeCockroachDefinition('SELECT \'a.public\'', 'a')).toBe('SELECT \'public\'');
+    });
+
+    // real SHOW CREATE ALL TABLES row (v24.3): the comments ride inside the row of their table
+    const WEIRD = [
+        'CREATE TABLE public."we.ird t" (',
+        '\tid INT8 NOT NULL,',
+        '\tname STRING NULL,',
+        '\tCONSTRAINT "we.ird t_pkey" PRIMARY KEY (id ASC),',
+        '\tINDEX ix (name ASC)',
+        ');',
+        'COMMENT ON TABLE public."we.ird t" IS \'t\';',
+        'COMMENT ON COLUMN public."we.ird t".name IS \'c\';',
+        'COMMENT ON INDEX public."we.ird t"@ix IS \'i\';',
+    ].join('\n');
+
+    function fake(statements: string[]) {
+        const queries: string[] = [];
+        const dataSource = {
+            async query(sql: string) {
+                queries.push(sql);
+
+                if (sql.includes('current_database() AS')) {
+                    return [{ database: 'a' }];
+                }
+
+                if (sql === 'SHOW CREATE ALL TABLES') {
+                    return statements.map((create_statement) => ({ create_statement }));
+                }
+
+                if (sql.startsWith('SHOW TRIGGERS')) {
+                    return [{ trigger_name: 'trg' }];
+                }
+
+                if (sql.startsWith('SHOW CREATE TRIGGER')) {
+                    return [{ create_statement: 'CREATE TRIGGER trg BEFORE INSERT ON a.public.t FOR EACH ROW EXECUTE FUNCTION a.public.tf()' }];
+                }
+
+                return [];
+            },
+        } as unknown as DataSource;
+
+        return { dataSource, queries };
+    }
+
+    it('keeps the comments of a table with a quoted name and reads its triggers', async () => {
+        const { dataSource, queries } = fake([WEIRD]);
+        const objects = await readCockroachSnapshot({
+            dataSource, 
+            schema: undefined, 
+            isExcluded: () => false, 
+        });
+
+        expect(objects.map((o) => `${o.kind} | ${o.name}`)).toEqual([
+            'TABLE | public."we.ird t"',
+            'TRIGGER | trg ON public."we.ird t"',
+        ]);
+        expect(objects[0].definition).toContain('COMMENT ON INDEX');
+        expect(objects[1].definition).toBe('CREATE TRIGGER trg BEFORE INSERT ON public.t FOR EACH ROW EXECUTE FUNCTION public.tf()');
+        expect(queries).toContain('SHOW TRIGGERS FROM public."we.ird t"');
+    });
+
+    it('excludes a quoted table with its foreign key and its triggers', async () => {
+        const fk = 'ALTER TABLE public."we.ird t" ADD CONSTRAINT "f k" FOREIGN KEY (id) REFERENCES public.x(id);';
+        const { dataSource, queries } = fake([WEIRD, fk]);
+        const objects = await readCockroachSnapshot({
+            dataSource, 
+            schema: undefined, 
+            isExcluded: (table) => table === 'we.ird t',
+        });
+
+        expect(objects).toEqual([]);
+        expect(queries.some((q) => q.startsWith('SHOW TRIGGERS'))).toBe(false);
     });
 });

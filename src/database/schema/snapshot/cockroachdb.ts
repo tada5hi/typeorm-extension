@@ -9,10 +9,6 @@ const HEADS: [RegExp, (m: RegExpMatchArray) => { kind: string, name: string }][]
         (m) => ({ kind: m[1], name: m[2] }),
     ],
     [
-        new RegExp(`^COMMENT ON (TABLE|COLUMN|INDEX|CONSTRAINT) (${QN}(?:@${ID})?(?: ON ${QN})?) IS `),
-        (m) => ({ kind: `COMMENT ON ${m[1]}`, name: m[2] }),
-    ],
-    [
         new RegExp(`^ALTER TABLE (${QN}) ADD CONSTRAINT (${ID}) FOREIGN KEY`),
         (m) => ({ kind: 'FK CONSTRAINT', name: `${m[1]} ${m[2]}` }),
     ],
@@ -21,7 +17,7 @@ const DROPPED = new RegExp(`^(?:--|ALTER TABLE ${QN} VALIDATE CONSTRAINT )`);
 
 /**
  * Kind and name of one statement of `SHOW CREATE ALL TABLES`, `null` for a row which carries
- * no object (the comment and VALIDATE rows). An unknown statement throws.
+ * no object (the `--` and VALIDATE rows). An unknown statement throws.
  */
 export function keyCockroachStatement(sql: string): { kind: string, name: string } | null {
     if (DROPPED.test(sql)) {
@@ -52,25 +48,19 @@ export function normalizeCockroachDefinition(sql: string, database: string): str
     return sql.replace(new RegExp(`(?<![\\w"$.])(?:${name}|"${name.replace(/"/g, '""')}")\\.(?=[\\w"])`, 'g'), '');
 }
 
-// where the table sits in the identifiers of a name, counted from the end
-const TABLE_AT: Record<string, number> = {
-    TABLE: 1,
-    VIEW: 1,
-    SEQUENCE: 1,
-    'MATERIALIZED VIEW': 1,
-    'COMMENT ON TABLE': 1,
-    'COMMENT ON CONSTRAINT': 1,
-    'COMMENT ON COLUMN': 2,
-    'COMMENT ON INDEX': 2,
-    'FK CONSTRAINT': 2,
-};
-
+// the table is the last identifier of the leading qualified name (a view or sequence is matched by its own name)
 function tableOf(kind: string, name: string): string | undefined {
-    const at = TABLE_AT[kind];
-    const ids = name.match(new RegExp(ID, 'g'));
-    const id = at && ids ? ids[ids.length - at] : undefined;
+    if (!['TABLE', 'VIEW', 'SEQUENCE', 'MATERIALIZED VIEW', 'FK CONSTRAINT'].includes(kind)) {
+        return undefined;
+    }
 
-    return id?.startsWith('"') ? id.slice(1, -1).replace(/""/g, '"') : id;
+    const id = name.match(new RegExp(`^${QN}`))?.[0].match(new RegExp(ID, 'g'))?.pop();
+
+    if (!id) {
+        throw SchemaSnapshotError.notReadable(kind, `no table found in ${name}`);
+    }
+
+    return id.startsWith('"') ? id.slice(1, -1).replace(/""/g, '"') : id;
 }
 
 const quote = (value: string) => `"${value.replace(/"/g, '""')}"`;
@@ -91,6 +81,8 @@ export const readCockroachSnapshot: SnapshotReader = async ({ dataSource, isExcl
         });
     };
 
+    const tables: string[] = [];
+
     for (const kind of ['SCHEMAS', 'TYPES', 'TABLES']) {
         for (const row of await dataSource.query(`SHOW CREATE ALL ${kind}`)) {
             const sql = String(row.create_statement).trim();
@@ -98,6 +90,10 @@ export const readCockroachSnapshot: SnapshotReader = async ({ dataSource, isExcl
 
             if (key && !isExcluded(tableOf(key.kind, key.name) ?? '')) {
                 add(key.kind, key.name, sql);
+
+                if (key.kind === 'TABLE') {
+                    tables.push(key.name);
+                }
             }
         }
     }
@@ -116,21 +112,12 @@ export const readCockroachSnapshot: SnapshotReader = async ({ dataSource, isExcl
         }
     }
 
-    // pg_trigger is empty on v24.3, the triggers sit in the table descriptors
-    const triggers = await dataSource.query(
-        'SELECT t.schema_name, t.name, trig->>\'name\' AS trigger_name FROM crdb_internal.tables t ' +
-        'JOIN system.descriptor d ON d.id = t.table_id, ' +
-        'jsonb_array_elements(crdb_internal.pb_to_json(\'cockroach.sql.sqlbase.Descriptor\', d.descriptor)->\'table\'->\'triggers\') trig ' +
-        'WHERE t.database_name = current_database()',
-    );
+    // pg_trigger is empty on v24.3, so ask every table for its triggers
+    for (const table of tables) {
+        for (const row of await dataSource.query(`SHOW TRIGGERS FROM ${table}`)) {
+            const [found] = await dataSource.query(`SHOW CREATE TRIGGER ${quote(row.trigger_name)} ON ${table}`);
 
-    for (const row of triggers) {
-        if (!isExcluded(row.name)) {
-            const [found] = await dataSource.query(
-                `SHOW CREATE TRIGGER ${quote(row.trigger_name)} ON ${quote(row.schema_name)}.${quote(row.name)}`,
-            );
-
-            add('TRIGGER', `${row.trigger_name} ON ${row.schema_name}.${row.name}`, found?.create_statement);
+            add('TRIGGER', `${row.trigger_name} ON ${table}`, found?.create_statement);
         }
     }
 
