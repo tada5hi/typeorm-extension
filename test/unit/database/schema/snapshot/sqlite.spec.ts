@@ -59,6 +59,25 @@ describe('database/schema/snapshot/sqlite', () => {
         await b.destroy();
     });
 
+    it('keeps whitespace inside string literals', async () => {
+        const a = await build();
+        const b = await build();
+
+        await a.query('CREATE TABLE lit (v text DEFAULT \'a  b\')');
+        await b.query('CREATE TABLE lit (v text DEFAULT \'a b\')');
+
+        const diff = compareSchemaSnapshots(await getSchemaSnapshot(a), await getSchemaSnapshot(b));
+
+        expect(diff).toHaveLength(1);
+        expect(diff[0]).toMatchObject({
+            kind: 'table', 
+            name: 'lit', 
+            type: 'changed', 
+        });
+        await a.destroy();
+        await b.destroy();
+    });
+
     it('refuses an unsupported driver before connecting', async () => {
         const ds = createDataSource({ type: 'mssql' } as any);
 

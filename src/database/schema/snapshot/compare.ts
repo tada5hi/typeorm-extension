@@ -1,13 +1,6 @@
 import { SchemaSnapshotError } from '../../../errors/schema-snapshot';
+import { compareText } from './text';
 import type { SchemaSnapshot, SchemaSnapshotDifference, SchemaSnapshotObject } from './types';
-
-function compareText(a: string, b: string): number {
-    if (a === b) {
-        return 0;
-    }
-
-    return a < b ? -1 : 1;
-}
 
 function group(objects: SchemaSnapshotObject[]): Map<string, string[]> {
     const groups = new Map<string, string[]>();

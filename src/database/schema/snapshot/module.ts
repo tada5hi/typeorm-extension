@@ -1,6 +1,7 @@
 import type { DataSource, DatabaseType } from 'typeorm';
 import { DriverError } from '../../../errors';
 import { readSqliteSnapshot } from './sqlite';
+import { compareText } from './text';
 import type {
     SchemaSnapshot, 
     SchemaSnapshotObject, 
@@ -9,14 +10,6 @@ import type {
 } from './types';
 
 const READERS: Partial<Record<DatabaseType, SnapshotReader>> = { 'better-sqlite3': readSqliteSnapshot };
-
-function compareText(a: string, b: string): number {
-    if (a === b) {
-        return 0;
-    }
-
-    return a < b ? -1 : 1;
-}
 
 /**
  * Read the schema of an initialized data source as a sorted list of objects (tables, indexes,

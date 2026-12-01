@@ -15,6 +15,6 @@ export const readSqliteSnapshot: SnapshotReader = async ({ dataSource, isExclude
         .map((row) => ({
             kind: row.type,
             name: row.name,
-            definition: row.sql.replace(/\s+/g, ' ').trim(),
+            definition: row.sql.trim(),
         }));
 };
