@@ -1,5 +1,6 @@
 import type { DataSource, DatabaseType } from 'typeorm';
 import { DriverError } from '../../../errors';
+import { readMysqlSnapshot } from './mysql';
 import { readPostgresSnapshot } from './postgres';
 import { readSqliteSnapshot } from './sqlite';
 import { compareText } from './text';
@@ -12,6 +13,8 @@ import type {
 
 const READERS: Partial<Record<DatabaseType, SnapshotReader>> = {
     'better-sqlite3': readSqliteSnapshot,
+    mariadb: readMysqlSnapshot,
+    mysql: readMysqlSnapshot,
     postgres: readPostgresSnapshot,
 };
 
