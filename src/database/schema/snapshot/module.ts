@@ -1,5 +1,6 @@
 import type { DataSource, DatabaseType } from 'typeorm';
 import { DriverError } from '../../../errors';
+import { readPostgresSnapshot } from './postgres';
 import { readSqliteSnapshot } from './sqlite';
 import { compareText } from './text';
 import type {
@@ -9,7 +10,10 @@ import type {
     SnapshotReader,
 } from './types';
 
-const READERS: Partial<Record<DatabaseType, SnapshotReader>> = { 'better-sqlite3': readSqliteSnapshot };
+const READERS: Partial<Record<DatabaseType, SnapshotReader>> = {
+    'better-sqlite3': readSqliteSnapshot,
+    postgres: readPostgresSnapshot,
+};
 
 /**
  * Read the schema of an initialized data source as a sorted list of objects (tables, indexes,
