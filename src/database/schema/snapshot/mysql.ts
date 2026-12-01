@@ -47,7 +47,12 @@ const TABLE_KINDS: Record<string, string> = {
 };
 
 export const readMysqlSnapshot: SnapshotReader = async ({ dataSource, isExcluded }) => {
-    const database = dataSource.driver.database as string;
+    const database = dataSource.driver.database as string | undefined;
+
+    if (!database) {
+        throw SchemaSnapshotError.notReadable('table', 'the data source has no database');
+    }
+
     const db = quote(database);
     const objects: SchemaSnapshotObject[] = [];
 
@@ -66,7 +71,10 @@ export const readMysqlSnapshot: SnapshotReader = async ({ dataSource, isExcluded
         });
     };
 
-    if (dataSource.options.type === 'mariadb') {
+    // the mysql driver type is often pointed at a MariaDB server, so ask the server
+    const [{ version }] = await dataSource.query('SELECT VERSION() AS version');
+
+    if (/mariadb/i.test(String(version))) {
         const packages = await dataSource.query('SHOW PACKAGE STATUS WHERE Db = ?', [database]);
 
         if (packages.length > 0) {
