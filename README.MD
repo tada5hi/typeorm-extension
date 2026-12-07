@@ -1047,7 +1047,7 @@ docs site has the signatures and option types.
 | Data source | `setDataSource`, `useDataSource`, `hasDataSource`, `unsetDataSource`, `setDataSourceOptions`, `useDataSourceOptions`, `buildDataSourceOptions`, `findDataSource`, `findDataSourceOptions`, `hasEnvDataSourceOptions`, `assertEnvDataSourceOptions` | [DataSource](https://typeorm-extension.tada5hi.net/guide/datasource-api-reference.html) |
 | Seeding | `runSeeder`, `runSeeders`, `Seeder`, `setSeederFactory`, `useSeederFactory`, `useSeederFactoryManager`, `resetSeederFactoryManager`, `resolveSeederConfig` | [Seeding](https://typeorm-extension.tada5hi.net/guide/seeding-api-reference.html) |
 | Environment | `useEnv`, `resetEnv` (reads the `TYPEORM_*` / `DB_*` variables) | |
-| Entity helpers (experimental) | `getEntityName`, `getEntityMetadata`, `getEntityPropertyNames`, `validateEntityJoinColumns`, `isEntityUnique` | [Entity](https://typeorm-extension.tada5hi.net/guide/entity-api-reference.html) |
+| Entity helpers (experimental) | `getEntityName`, `getEntityMetadata`, `getEntityPropertyNames`, `validateEntityJoinColumns`, `isEntityUnique`, `removeEntityDependents` | [Entity](https://typeorm-extension.tada5hi.net/guide/entity-api-reference.html) |
 | Errors | `TypeormExtensionError`, `DriverError`, `OptionsError`, `SchemaDriftError`, `SchemaAlterationError`, `DatabaseLockError`, `EntityMetadataError`, `EntityRelationLookupError` | [Database](https://typeorm-extension.tada5hi.net/guide/database-api-reference.html) |
 
 ## Notes

@@ -14,7 +14,8 @@ version if you depend on them.
 Every helper which queries the database accepts an optional `DataSource`. If
 none is provided, the [registered instance](./data-source#multiple-instances) is resolved via
 `useDataSource()`. `getEntityName` is the exception: it only inspects the given
-entity and never touches a data source.
+entity and never touches a data source. `removeEntityDependents` takes the
+`EntityManager` to work through instead, so it can run inside a transaction.
 
 ## `getEntityName`
 
@@ -198,6 +199,117 @@ if (!unique) {
     throw new Error('A user with this name already exists.');
 }
 ```
+
+## `removeEntityDependents`
+
+```typescript
+declare function removeEntityDependents<T extends ObjectLiteral>(
+    manager: EntityManager,
+    target: EntityTarget<T>,
+    parent: ObjectLiteral | string | number,
+    options?: EntityDependentsRemoveOptions,
+) : Promise<number>;
+
+type EntityDependentsRemoveOptions = {
+    chunkSize?: number,
+    filter?: (metadata: EntityMetadata, relation: RelationMetadata) => boolean,
+    includeSelfReferences?: boolean,
+    transaction?: 'chunk' | 'caller',
+};
+```
+
+A database `ON DELETE CASCADE` fires no TypeORM subscriber. An application whose
+subscribers do work on every write (an audit log, realtime messages, cache
+invalidation) never hears about the rows a cascade takes along. This helper
+removes those rows through the repository first, so `beforeRemove` and
+`afterRemove` fire for each, and returns how many it removed. Rows the
+helper does not select (see below) are left to the database cascade. The
+caller then removes the parent itself.
+
+```typescript
+import { removeEntityDependents } from 'typeorm-extension';
+
+await removeEntityDependents(manager, Role, role);
+await manager.remove(role);
+```
+
+**Which rows**
+
+- Every many-to-one relation, and every owning one-to-one relation, with
+  `onDelete: 'CASCADE'` to the parent's entity, recursively. A row's own
+  dependents are removed before the row.
+- Relations of an entity to itself (tree parents) are skipped, the database
+  cascade takes their rows. Set `includeSelfReferences: true` to walk them too.
+- By default only entities whose removal runs code are walked, directly or
+  through a dependent of their own: an entity listener (`@BeforeRemove`,
+  `@AfterRemove`), or a subscriber with `beforeRemove` / `afterRemove` which
+  has no `listenTo`, or listens to `Object`, to the entity or to a class it
+  extends. Without one the database cascade does the same job faster. A
+  `filter` replaces this default: walking continues only through the
+  relations it accepts. A rejected relation is left to the database cascade,
+  and so is every row it reaches, even one an accepted relation selects too,
+  or the parent itself if it lies on a cycle.
+- A row referencing itself is not its own dependent. A row reached twice is
+  removed once.
+- Rows referencing each other in a cycle throw a `DriverError` when the walk
+  reaches one of them again: removing any of them would take the others
+  along through the database cascade, unobserved. Rows removed before stay
+  removed, unless the call rides the caller's transaction and the error
+  escapes the transaction callback (or the caller rolls back).
+- The dependent graph is read from the manager's data source on every call.
+
+**The parent**
+
+Pass the loaded row, or an object holding the columns the dependents reference.
+Each foreign key reads the value of the column it references, so composite
+keys and foreign keys to a unique column which is not the primary key work. A
+scalar is accepted as the primary key of an entity with a single primary
+column. A scalar for a composite primary key, or a referenced value missing
+from the object, throws an `OptionsError` before anything is removed.
+
+**Chunks**
+
+Rows are loaded in primary key order, `chunkSize` (default `500`) at a time,
+and removed with `repository.remove(rows)`. The dependents of a chunk are
+read together, one query per relation for up to 500 parents, so the number
+of queries grows with the number of chunks, not of rows. The exception are
+relations within entities which reach each other (a self reference, or a
+cycle across entities): there each row is walked on its own, so a cycle in
+the data is noticed. No query lists every child at once. Once their own
+dependents are removed, the rows of a chunk are read again, so a row a
+subscriber moved to another parent in the meantime stays (dependents of it
+removed before the move stay removed). Beyond that, remove hooks must not
+move or attach rows within the walked relations during the call: a row
+attached after its relation was read is left to the database cascade.
+A write from another session between that read and the remove is not
+detected: ride the caller's transaction and lock the rows if that matters.
+
+**Transactions**
+
+- `'chunk'` (default): every chunk is removed in a transaction of its own. A
+  failure leaves the parent with fewer dependents, every removed one observed.
+  Once its cause is gone (e.g. a cycle is broken), running the call again
+  finishes the job. The manager must not run a transaction.
+- `'caller'`: every chunk rides the manager's transaction, which must be
+  active. Use it to remove the parent and its dependents all or nothing:
+
+```typescript
+await dataSource.manager.transaction(async (manager) => {
+    await removeEntityDependents(manager, Role, role, { transaction: 'caller' });
+    await manager.remove(role);
+});
+```
+
+A mode which does not match the manager throws an `OptionsError` before
+anything is read, as does a `chunkSize` which is not a positive integer. If
+a full chunk is read again with rows still there after they were removed
+(e.g. a trigger ignores the delete), a `DriverError` is thrown instead of
+looping. That guard only stops the loop: deletes are not verified otherwise,
+so a last chunk shorter than `chunkSize` is not read again.
+
+Soft-deleted rows are removed too, since the database cascade takes them as
+well, and columns marked `select: false` are read where a foreign key
+references them.
 
 ## Errors
 

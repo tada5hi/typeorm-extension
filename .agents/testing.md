@@ -41,6 +41,7 @@ Not every driver can do everything, so `test/data/typeorm/integration.ts` expose
 | `supportsDatabaseCharset` | everything but mysql/mariadb | only the mysql dialect turns `charset` into a `CHARACTER SET` (and `COLLATE`) clause |
 | `supportsDatabaseLock` | everything but postgres/mysql/mariadb | `withDatabaseLock` refuses them with a `DriverError` (cockroachdb's advisory locks are no-ops) |
 | `supportsRowLock` | mongodb | `withLockedEntity` refuses it with a `DriverError` (typeorm emits no row lock there) |
+| `supportsSelfCascade` | mssql, mongodb | mssql refuses a self-referencing `ON DELETE CASCADE` |
 | `supportsSearchSchema` | all but postgres/cockroachdb/mssql | no `driver.searchSchema` |
 | `supportsSearchPathOption` | all but postgres | no `search_path` option |
 | `supportsMigrationBaseline` | all but postgres/mysql/mariadb | the spec's table snapshot is verified there only |
@@ -101,7 +102,7 @@ One of those round trips runs against `[User, Role]` rather than a single entity
 
 `test/data/` is a small shared fixture project that looks like a real consumer of the library:
 
-- **`test/data/entity/`** — `User`, `Role` TypeORM entities with a many-to-one relation. `Account` (column names differing from property names, composite unique key) and `Tenant` / `Membership` (composite primary key referenced by a composite foreign key) exist for the entity helpers: the naming and composite-key paths are invisible on `User` / `Role`, where property and column names coincide.
+- **`test/data/entity/`** — `User`, `Role` TypeORM entities with a many-to-one relation. `Account` (column names differing from property names, composite unique key) and `Tenant` / `Membership` (composite primary key referenced by a composite foreign key) exist for the entity helpers: the naming and composite-key paths are invisible on `User` / `Role`, where property and column names coincide. `Cascade*` (`cascade.ts`) serves `removeEntityDependents`, outside `createDataSourceOptions()`.
 - **`test/data/factory/`** — Faker factories that produce `User` and `Role` instances.
 - **`test/data/seed/`** — Seeders that exercise `factoryManager` and persist to the DB.
 - **`test/data/typeorm/`**
