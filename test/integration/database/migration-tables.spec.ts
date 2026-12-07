@@ -81,11 +81,13 @@ describe.runIf(supportsSchemaMetadata(driver))(`src/database/schema/migration/ta
     });
 
     afterEach(async () => {
-        await cleanup();
-
-        for (const item of created.splice(0)) {
-            if (item.isInitialized) {
-                await item.destroy();
+        try {
+            await cleanup();
+        } finally {
+            for (const item of created.splice(0)) {
+                if (item.isInitialized) {
+                    await item.destroy();
+                }
             }
         }
     });
