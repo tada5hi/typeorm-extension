@@ -41,7 +41,7 @@ different schemas, and every driver reports a duplicate key in its own way. type
 | Concern | Without it | With it |
 |---------|------------|---------|
 | **The database exists** | Connect to a server-level database and run each dialect's own `CREATE DATABASE` (postgres needs an initial database, better-sqlite3 is a file). | `createDatabase()` or `db create`. Skips an existing database, then runs the migrations or `synchronize()`. |
-| **Several replicas migrate** | Each replica runs the migrations at boot, or you hand-roll `pg_advisory_lock` / `GET_LOCK` and their different return values. | `withDatabaseLock(queryRunner, 'migrations', fn)`: one session at a time, released also when `fn` throws. |
+| **Several replicas migrate** | Each replica runs the migrations at boot, or you hand-roll `pg_advisory_lock` / `GET_LOCK` and their different return values. | `withDatabaseLock(dataSource, 'migrations', fn)`: one session at a time, released also when `fn` throws. |
 | **Migrations drift from the entities** | Noticed when the next generated migration suddenly contains unrelated changes. | `assertSchemaMatchesMetadata()` or `db drift` fails the deploy and lists the reconciling statements. |
 | **Repair migrations** | Rename statements differ per dialect, and a half-applied migration fails on the rerun. | `renameIndex`, `renameForeignKey`, `changeColumnType` check the current state first and return `false` when already applied. |
 | **Read-modify-write races** | Two requests read the same row, both pass the check, both write. | `withLockedEntity()` reads the row with a write lock (`FOR UPDATE`, `UPDLOCK` on mssql) inside a transaction. |
@@ -69,17 +69,12 @@ const dataSource = new DataSource({
 });
 await dataSource.initialize();
 
-const queryRunner = dataSource.createQueryRunner();
-try {
-    // one replica at a time, the others wait for the lock
-    await withDatabaseLock(queryRunner, 'migrations', async () => {
-        await dataSource.runMigrations();
-        await assertSchemaMatchesMetadata(dataSource);
-        await runSeeders(dataSource, { seedTracking: true });
-    });
-} finally {
-    await queryRunner.release();
-}
+// one replica at a time, the others wait for the lock
+await withDatabaseLock(dataSource, 'migrations', async () => {
+    await dataSource.runMigrations();
+    await assertSchemaMatchesMetadata(dataSource);
+    await runSeeders(dataSource, { seedTracking: true });
+});
 ```
 
 **Table of Contents**
@@ -489,25 +484,21 @@ writes to the table during a repair migration there.
 
 #### Advisory Lock
 
-`withDatabaseLock(queryRunner, name, fn, { timeout })` runs `fn` while holding a named advisory lock (`postgres`,
+`withDatabaseLock(dataSource, name, fn, { timeout })` runs `fn` while holding a named advisory lock (`postgres`,
 `mysql`, `mariadb`), for example so only one replica runs the migrations (with `migrationsRun` off, since
 `initialize()` would run them before the lock is taken):
 
 ```typescript
 import { withDatabaseLock } from 'typeorm-extension';
 
-const queryRunner = dataSource.createQueryRunner();
-try {
-    await withDatabaseLock(queryRunner, 'migrations', () => dataSource.runMigrations());
-} finally {
-    await queryRunner.release();
-}
+await withDatabaseLock(dataSource, 'migrations', () => dataSource.runMigrations());
 ```
 
-The lock belongs to the session of the query runner. It is released afterwards, also when `fn` throws, and a
-transaction `fn` leaves open is rolled back first. Nested calls with the same name on the same query runner do not
-block. If the release itself fails, the session is ended instead of going back to the pool, which frees the lock; the
-query runner can not be used any further then.
+Given a data source, the lock is held by a query runner created for the call and released afterwards, so `fn`'s own
+queries need a second connection in the pool. Pass a `QueryRunner` instead to hold the lock on a session of your own.
+The lock is released afterwards, also when `fn` throws, and a transaction `fn` leaves open is rolled back first.
+Nested calls with the same name on the same query runner do not block. If the release itself fails, the session is
+ended instead of going back to the pool, which frees the lock; the query runner can not be used any further then.
 
 | Option    | Type      | Default | Description                                                                                                   |
 |-----------|-----------|---------|---------------------------------------------------------------------------------------------------------------|
