@@ -18,6 +18,21 @@
 * add create database  template support for postgres ([#1244](https://github.com/tada5hi/typeorm-extension/issues/1244)) ([d4d66d3](https://github.com/tada5hi/typeorm-extension/commit/d4d66d3eeb4477dcc15eacf2bbf4549f36906c01)), closes [#1226](https://github.com/tada5hi/typeorm-extension/issues/1226)
 * **postgres:** allow schema creation for postgres ([#1247](https://github.com/tada5hi/typeorm-extension/issues/1247)) ([986ff58](https://github.com/tada5hi/typeorm-extension/commit/986ff5883865a01c3a57ad742197e08aae80fbc7))
 
+## [4.8.0](https://github.com/tada5hi/typeorm-extension/compare/v4.7.0...v4.8.0) (2026-12-07)
+
+
+### Features
+
+* accept a DataSource in withDatabaseLock ([#1534](https://github.com/tada5hi/typeorm-extension/issues/1534)) ([1480d7f](https://github.com/tada5hi/typeorm-extension/commit/1480d7fa858fd046c28fcc90f27a20a0a5e5034e))
+* add hasDatabase, align checkDatabase with the migration runner ([#1537](https://github.com/tada5hi/typeorm-extension/issues/1537)) ([7b216ad](https://github.com/tada5hi/typeorm-extension/commit/7b216adcc9038f9f511e92472f607d7bd3ee3b4c))
+* hand the locked query runner to the withDatabaseLock callback ([6162f47](https://github.com/tada5hi/typeorm-extension/commit/6162f472b7fe2f7aae77bf2d7f38326f15a7da5e))
+* remove the rows a cascade would take through the repository, so subscribers fire ([#1536](https://github.com/tada5hi/typeorm-extension/issues/1536)) ([dcc9092](https://github.com/tada5hi/typeorm-extension/commit/dcc90927a72ad294b0d7e0c4f2f6f41428c140e1))
+
+
+### Bug Fixes
+
+* report a missing better-sqlite3 file as no database in checkDatabase ([d84b5cd](https://github.com/tada5hi/typeorm-extension/commit/d84b5cdaf62b31097cb82de7558fbc1ec7d515fb))
+
 ## [4.7.0](https://github.com/tada5hi/typeorm-extension/compare/v4.6.0...v4.7.0) (2026-11-30)
 
 
