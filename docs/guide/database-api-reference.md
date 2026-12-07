@@ -150,6 +150,30 @@ The function returns a promise with the query result of the underlying database 
 **References**
 - [DatabaseDropContext](#databasedropcontext)
 
+## `hasDatabase`
+
+```ts
+declare function hasDatabase(
+    context?: DatabaseExistenceContext
+): Promise<boolean>;
+```
+
+Check whether the database exists. Nothing of the schema or the migrations is read. A database which is missing or
+can not be connected to (also wrong credentials or an unreachable host) is reported as `false`. On mongodb, which
+creates a database lazily, it is `true` once the connection succeeds. Only resolving the data source (`alias`,
+discovery) can throw.
+
+```typescript
+import { createDatabase, hasDatabase } from 'typeorm-extension';
+
+if (!await hasDatabase({ options })) {
+    await createDatabase({ options });
+}
+```
+
+**References**
+- [DatabaseExistenceContext](#databasecheckcontext)
+
 ## `checkDatabase`
 
 ```ts
@@ -159,6 +183,8 @@ declare function checkDatabase(
 ```
 
 Check whether the database exists and whether its schema is up to date. The schema is never synchronized, migrated or dropped.
+With migrations configured, a database state the migration runner refuses throws its `MigrationPlanError`; use
+[hasDatabase](#hasdatabase) to only check whether the database exists.
 
 **Example: DataSourceOptions**
 
@@ -774,7 +800,7 @@ export type DatabaseDropContext = DatabaseBaseContext & {
 ```typescript
 import { DataSource, DataSourceOptions } from 'typeorm';
 
-export type DatabaseCheckContext = {
+export type DatabaseExistenceContext = {
     /**
      * Options for finding the typeorm DataSource.
      *
@@ -804,15 +830,6 @@ export type DatabaseCheckContext = {
     dataSourceCleanup?: boolean,
 
     /**
-     * Tables which do not count as user tables when a baseline
-     * migration needs an empty schema (e.g. owned by another data
-     * source sharing the database). Passed on to the migration planner.
-     *
-     * default: []
-     */
-    ignoreTables?: string[],
-
-    /**
      * Use predefined data-source for checks.
      * It takes precedence over options and alias.
      * An initialized one is used as is and never destroyed.
@@ -822,6 +839,17 @@ export type DatabaseCheckContext = {
      * default: undefined
      */
     dataSource?: DataSource
+};
+
+export type DatabaseCheckContext = DatabaseExistenceContext & {
+    /**
+     * Tables which do not count as user tables when a baseline
+     * migration needs an empty schema (e.g. owned by another data
+     * source sharing the database). Passed on to the migration planner.
+     *
+     * default: []
+     */
+    ignoreTables?: string[]
 };
 ```
 

@@ -349,6 +349,19 @@ function, check out the documentation.
 #### Check
 
 Ask whether the database exists and whether its schema is current, without changing anything.
+`hasDatabase` answers only the first question, never throws for a missing or unreachable database and reads nothing
+of the schema:
+
+```typescript
+import { hasDatabase } from 'typeorm-extension';
+
+(async () => {
+    const exists = await hasDatabase({ options });
+})();
+```
+
+`checkDatabase` answers both. With migrations configured it throws the runner's `MigrationPlanError` for a database
+state the [migration runner](https://typeorm-extension.tada5hi.net/guide/migrations.html) refuses:
 
 ```typescript
 import { checkDatabase } from 'typeorm-extension';
@@ -1040,7 +1053,7 @@ docs site has the signatures and option types.
 
 | Area | Exports | Reference |
 |------|---------|-----------|
-| Database | `createDatabase`, `dropDatabase`, `checkDatabase`, `synchronizeDatabaseSchema`, `generateMigration` | [Database](https://typeorm-extension.tada5hi.net/guide/database-api-reference.html) |
+| Database | `createDatabase`, `dropDatabase`, `hasDatabase`, `checkDatabase`, `synchronizeDatabaseSchema`, `generateMigration` | [Database](https://typeorm-extension.tada5hi.net/guide/database-api-reference.html) |
 | Schema | `getSchemaDrift`, `assertSchemaMatchesMetadata`, `renameIndex`, `renameForeignKey`, `changeColumnType`, `withForeignKeyChecksDisabled` | [Database](https://typeorm-extension.tada5hi.net/guide/database-api-reference.html#getschemadrift) |
 | Locks | `withDatabaseLock`, `withLockedEntity`, `isRowLockSupported` | [Database](https://typeorm-extension.tada5hi.net/guide/database-api-reference.html#withdatabaselock) |
 | Error classification | `isDatabaseUniqueViolationError`, `isDatabaseForeignKeyViolationError`, `isDatabaseLockConflictError`, `readDatabaseErrorCode` | [Database](https://typeorm-extension.tada5hi.net/guide/database-api-reference.html#isdatabaseuniqueviolationerror) |

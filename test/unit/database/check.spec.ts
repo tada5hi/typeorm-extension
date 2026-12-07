@@ -15,6 +15,7 @@ import {
     MigrationBaseline,
     MigrationPlanError,
     checkDatabase,
+    hasDatabase,
     setDataSource,
 } from '../../../src';
 import { useRuntimeRegistry } from '../../../src/runtime';
@@ -461,6 +462,21 @@ describe('src/database/methods/check', () => {
             expect(names(result.migrationsPending)).toEqual(['Baseline1700000000003', 'AddWidgetSize1700000000004']);
         });
 
+        it('should answer hasDatabase where checkDatabase refuses', async () => {
+            await runFile(LEGACY);
+
+            class NoLegacyBaseline1700000000003 extends MigrationBaseline {
+                async up(): Promise<void> {
+                    // noop
+                }
+            }
+
+            const options = migrationOptions([NoLegacyBaseline1700000000003]);
+
+            await expect(checkDatabase({ options })).rejects.toBeInstanceOf(MigrationPlanError);
+            await expect(hasDatabase({ options })).resolves.toBe(true);
+        });
+
         it('should throw the refusal of the runner', async () => {
             await runFile(LEGACY);
 
@@ -472,6 +488,60 @@ describe('src/database/methods/check', () => {
 
             await expect(checkDatabase({ options: migrationOptions([NoLegacyBaseline1700000000003]) }))
                 .rejects.toBeInstanceOf(MigrationPlanError);
+        });
+    });
+
+    describe('hasDatabase', () => {
+        it('should report an existing database', async () => {
+            await expect(hasDatabase({ options: createDataSourceOptions() })).resolves.toBe(true);
+        });
+
+        it('should report a database it can not connect to as missing', async () => {
+            const options = {
+                type: 'better-sqlite3',
+                // below a file: neither the directory nor the database can be created
+                database: path.join(import.meta.filename, 'db.sqlite'),
+            } as DataSourceOptions;
+
+            await expect(hasDatabase({ options })).resolves.toBe(false);
+        });
+
+        it('should report a missing database when the probe raises 3D000', async () => {
+            const counter = await registerFailingProbe(
+                Object.assign(new Error('database "x" does not exist'), { code: '3D000' }),
+            );
+
+            await expect(hasDatabase()).resolves.toBe(false);
+            expect(counter.release).toBe(1);
+            expect(dataSource?.isInitialized).toBe(true);
+        });
+
+        it('should report an existing database when the probe raises any other error', async () => {
+            const counter = await registerFailingProbe(new Error('permission denied'));
+
+            await expect(hasDatabase()).resolves.toBe(true);
+            expect(counter.release).toBe(1);
+        });
+
+        it('should not initialize a registered uninitialized data source', async () => {
+            fs.mkdirSync(path.dirname(databasePath), { recursive: true });
+
+            dataSource = createDataSource(createFileDataSourceOptions({ synchronize: true }));
+            setDataSource(dataSource);
+
+            await expect(hasDatabase()).resolves.toBe(true);
+            expect(dataSource.isInitialized).toBe(false);
+            expect(await readTableNames()).toEqual([]);
+        });
+
+        it('should not plan migrations', async () => {
+            const options = {
+                ...createDataSourceOptions(),
+                migrations: [MigrationWithoutTimestamp],
+            };
+
+            // checkDatabase rejects on this migration, see above
+            await expect(hasDatabase({ options })).resolves.toBe(true);
         });
     });
 });

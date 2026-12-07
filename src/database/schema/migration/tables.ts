@@ -39,7 +39,8 @@ export function buildUserTablesStatement(
             };
         }
         case 'oracle': {
-            // dropped = 'NO' hides the recycle bin, whose tables are not user tables anymore
+            // dropped = 'NO' hides the recycle bin, whose tables are not user tables anymore.
+            // all_tables only shows tables the user holds a privilege on (like mysql / mssql).
             if (schema) {
                 return {
                     sql: 'SELECT table_name AS "name" FROM all_tables WHERE owner = :0 AND dropped = \'NO\'',

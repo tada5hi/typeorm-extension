@@ -1,6 +1,6 @@
 import type { DataSource, DataSourceOptions, Migration } from 'typeorm';
 
-export type DatabaseCheckContext = {
+export type DatabaseExistenceContext = {
     /**
      * Options for finding the typeorm DataSource.
      *
@@ -30,15 +30,6 @@ export type DatabaseCheckContext = {
     dataSourceCleanup?: boolean,
 
     /**
-     * Tables which do not count as user tables when a baseline
-     * migration needs an empty schema (e.g. owned by another data
-     * source sharing the database). Passed on to the migration planner.
-     *
-     * default: []
-     */
-    ignoreTables?: string[],
-
-    /**
      * Use predefined data-source for checks.
      * It takes precedence over options and alias.
      * An initialized one is used as is and never destroyed.
@@ -48,6 +39,17 @@ export type DatabaseCheckContext = {
      * default: undefined
      */
     dataSource?: DataSource
+};
+
+export type DatabaseCheckContext = DatabaseExistenceContext & {
+    /**
+     * Tables which do not count as user tables when a baseline
+     * migration needs an empty schema (e.g. owned by another data
+     * source sharing the database). Passed on to the migration planner.
+     *
+     * default: []
+     */
+    ignoreTables?: string[]
 };
 
 export type DatabaseCheckResult = {

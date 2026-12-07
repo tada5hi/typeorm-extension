@@ -139,8 +139,11 @@ export class Baseline1795000000000 extends MigrationBaseline {
 - Baselines need the empty-schema check, which exists for postgres, cockroachdb, mysql, mariadb, better-sqlite3,
   mssql and oracle. MongoDB is refused with a `MigrationPlanError`; without a baseline it runs as before.
   The check looks at the configured `schema`, else the current one (on oracle the connecting user's). Tables in the
-  oracle recycle bin do not count.
-- `checkDatabase` lists pending migrations from the same plan, so a baseline to adopt is not reported as pending.
+  oracle recycle bin do not count. On mysql, mariadb, mssql and (with a configured `schema`) oracle, the catalogue
+  lists only the tables the connecting user holds a privilege on, so the migration user needs a privilege on every
+  table of the target schema, or an existing table goes unnoticed.
+- `checkDatabase` lists pending migrations from the same plan, so a baseline to adopt is not reported as pending,
+  and a state the runner refuses throws. `hasDatabase` checks existence without planning.
 
 ### Generating a baseline
 

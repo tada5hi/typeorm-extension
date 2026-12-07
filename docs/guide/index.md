@@ -19,7 +19,7 @@ typeorm-extension covers the parts of a deployment that TypeORM leaves to you:
 | `mysql`, `mariadb` | yes | |
 | `mssql` | yes | |
 | `oracle` | create and check | `dropDatabase` does nothing on oracle |
-| `mongodb` | yes | creates a database lazily, so `checkDatabase` reports it as existing once connected |
+| `mongodb` | yes | creates a database lazily, so `hasDatabase` and `checkDatabase` report it as existing once connected |
 | `better-sqlite3` | yes | the database is a file |
 
 TypeORM 1.0 removed the legacy `sqlite` driver; use `better-sqlite3`.

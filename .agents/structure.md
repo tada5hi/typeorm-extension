@@ -24,7 +24,7 @@ typeorm-extension/
 │   │   ├── singleton.ts        # set/has/use/unsetDataSource(alias)
 │   │   └── type.ts
 │   ├── database/               # Database create/drop/check, per-dialect
-│   │   ├── methods/            # createDatabase / dropDatabase / checkDatabase + execute.ts (composition root)
+│   │   ├── methods/            # createDatabase / dropDatabase / hasDatabase / checkDatabase + execute.ts (composition root)
 │   │   ├── core/               # PURE: dialect per driver (statements.ts + module.ts), connection interfaces (I-prefixed), params
 │   │   ├── adapters/           # native client glue behind the connection interfaces (only files touching pg/mysql2/mssql/... or node:fs)
 │   │   ├── registry.ts         # the single dialect dispatch table (closed set)
