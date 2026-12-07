@@ -192,6 +192,26 @@ function readJoinValues(
     return output;
 }
 
+function normalize(value: unknown) : unknown {
+    if (value instanceof Date) {
+        return value.toISOString();
+    }
+
+    if (value instanceof Uint8Array) {
+        return Array.from(value);
+    }
+
+    if (typeof value === 'bigint' || typeof value === 'number') {
+        return String(value);
+    }
+
+    return value;
+}
+
+function serialize(values: unknown[]) : string {
+    return JSON.stringify(values.map(normalize));
+}
+
 /**
  * The primary key of a row as a string, undefined if a value is missing
  * (a parent given by the referenced columns only).
@@ -205,21 +225,48 @@ function identify(metadata: EntityMetadata, row: ObjectLiteral) : string | undef
         return undefined;
     }
 
-    return JSON.stringify(
-        values,
-        (_key, value) => (typeof value === 'bigint' ? value.toString() : value),
-    );
+    return serialize(values);
 }
 
+/**
+ * A row and the rows it was reached through, up to the parent.
+ */
+type EntityDependentPath = {
+    metadata: EntityMetadata,
+    key: string | undefined,
+    up?: EntityDependentPath,
+};
+
+type EntityDependentEntry = {
+    row: ObjectLiteral,
+    path: EntityDependentPath,
+};
+
+type EntityDependentParent = {
+    values: unknown[],
+    path: EntityDependentPath,
+};
+
+function isOnPath(path: EntityDependentPath | undefined, metadata: EntityMetadata, key: string) : boolean {
+    for (let current = path; current; current = current.up) {
+        if (current.metadata === metadata && current.key === key) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/**
+ * Values bound in one query at most (an IN list, a list of keys): below the
+ * limits of oracle (1000 per list) and mssql (2100 per query).
+ */
+const MAX_VALUES = 500;
+
+// not prefixed with the entity alias, so no column alias of typeorm can match
+const RAW_ALIAS = 'tex_fk_';
+
 class EntityDependentsRemover {
-    protected removed = new Map<EntityMetadata, Set<string>>();
-
-    /**
-     * The rows whose dependents are being removed: the path from the parent
-     * down to the current row. Reading one of them again is a cycle.
-     */
-    protected visiting = new Map<EntityMetadata, Set<string>>();
-
     protected count = 0;
 
     constructor(
@@ -229,63 +276,62 @@ class EntityDependentsRemover {
     ) {
     }
 
-    protected useKeys(map: Map<EntityMetadata, Set<string>>, metadata: EntityMetadata) : Set<string> {
-        let keys = map.get(metadata);
-
-        if (!keys) {
-            keys = new Set();
-            map.set(metadata, keys);
-        }
-
-        return keys;
-    }
-
     async execute(metadata: EntityMetadata, parent: ObjectLiteral) : Promise<number> {
-        await this.removeDependentsOf(metadata, parent, identify(metadata, parent));
+        await this.removeDependentsOf(metadata, [{
+            row: parent,
+            path: { metadata, key: identify(metadata, parent) },
+        }]);
 
         return this.count;
     }
 
+    /**
+     * Remove the dependents of rows of one entity, a list of them at a time.
+     */
     protected async removeDependentsOf(
         metadata: EntityMetadata,
-        parent: ObjectLiteral,
-        key: string | undefined,
+        entries: EntityDependentEntry[],
     ) : Promise<void> {
         const edges = this.graph.get(metadata) || [];
 
         // read every value first, so a parent missing one removes nothing
-        const plans = edges.map((edge) => ({ edge, values: readJoinValues(metadata, parent, edge) }));
+        const plans = edges.map((edge) => {
+            const parents : EntityDependentParent[] = [];
 
-        const visiting = this.useKeys(this.visiting, metadata);
+            for (const entry of entries) {
+                const values = readJoinValues(metadata, entry.row, edge);
 
-        if (typeof key !== 'undefined') {
-            visiting.add(key);
-        }
-
-        try {
-            for (const { edge, values } of plans) {
                 if (values) {
-                    await this.removeEdge(edge, values);
+                    parents.push({ values, path: entry.path });
                 }
             }
-        } finally {
-            if (typeof key !== 'undefined') {
-                visiting.delete(key);
+
+            return { edge, parents };
+        });
+
+        for (const { edge, parents } of plans) {
+            const size = Math.max(1, Math.floor(MAX_VALUES / edge.relation.joinColumns.length));
+
+            for (let i = 0; i < parents.length; i += size) {
+                await this.removeEdge(edge, parents.slice(i, i + size));
             }
         }
     }
 
     /**
-     * The rows of the edge's entity referencing the parent, in primary key order.
+     * The rows of the edge's entity referencing one of the parents, in
+     * primary key order, with the values of their join columns as raw
+     * columns.
      */
     protected createQuery(
         repository: Repository<ObjectLiteral>,
         edge: EntityDependentEdge,
-        values: unknown[],
+        parents: EntityDependentParent[],
     ) : SelectQueryBuilder<ObjectLiteral> {
         // soft-deleted rows too, the database cascade takes them as well;
         // select: false columns too, the next edge may reference one
         const qb = repository.createQueryBuilder(ALIAS).withDeleted();
+        const { joinColumns } = edge.relation;
 
         for (const column of edge.metadata.columns) {
             if (!column.isSelect) {
@@ -293,24 +339,31 @@ class EntityDependentsRemover {
             }
         }
 
-        const others : string[] = [];
+        const columns = joinColumns.map((joinColumn) => ({
+            join: `${qb.escape(ALIAS)}.${qb.escape(joinColumn.databaseName)}`,
+            referenced: `${qb.escape(ALIAS)}.${qb.escape(joinColumn.referencedColumn!.databaseName)}`,
+        }));
 
-        edge.relation.joinColumns.forEach((joinColumn, index) => {
-            const referenced = `${qb.escape(ALIAS)}.${qb.escape(joinColumn.referencedColumn!.databaseName)}`;
-
-            qb.andWhere(
-                `${qb.escape(ALIAS)}.${qb.escape(joinColumn.databaseName)} = :value${index}`,
-                { [`value${index}`]: values[index] },
-            );
-
-            others.push(`${referenced} <> :value${index} OR ${referenced} IS NULL`);
+        columns.forEach((column, index) => {
+            qb.addSelect(column.join, `${RAW_ALIAS}${index}`);
         });
 
+        if (columns.length === 1) {
+            qb.andWhere(`${columns[0].join} IN (:...${RAW_ALIAS}values)`, { [`${RAW_ALIAS}values`]: parents.map((parent) => parent.values[0]) });
+        } else {
+            const parameters : ObjectLiteral = {};
+            const conditions = parents.map((parent, i) => columns.map((column, j) => {
+                parameters[`${RAW_ALIAS}${i}_${j}`] = parent.values[j];
+
+                return `${column.join} = :${RAW_ALIAS}${i}_${j}`;
+            }).join(' AND '));
+
+            qb.andWhere(`((${conditions.join(') OR (')}))`, parameters);
+        }
+
         if (edge.relation.inverseEntityMetadata === edge.metadata) {
-            // a row referencing itself is not its own dependent: the
-            // referenced columns are unique, so only the parent matches
-            // all of them (NULL never does)
-            qb.andWhere(`(${others.join(' OR ')})`);
+            // a row referencing itself is not its own dependent
+            qb.andWhere(`(${columns.map((column) => `${column.referenced} <> ${column.join} OR ${column.referenced} IS NULL`).join(' OR ')})`);
         }
 
         for (const column of edge.metadata.primaryColumns) {
@@ -320,59 +373,79 @@ class EntityDependentsRemover {
         return qb;
     }
 
-    protected async removeEdge(edge: EntityDependentEdge, values: unknown[]) : Promise<void> {
+    protected async removeEdge(edge: EntityDependentEdge, parents: EntityDependentParent[]) : Promise<void> {
         const repository = this.manager.getRepository<ObjectLiteral>(edge.metadata.target);
+        const { driver } = this.manager.connection;
         const hasDependents = (this.graph.get(edge.metadata) || []).length > 0;
 
-        const removed = this.useKeys(this.removed, edge.metadata);
-        const visiting = this.useKeys(this.visiting, edge.metadata);
+        const paths = new Map(parents.map((parent) => [serialize(parent.values), parent.path]));
+
+        let previous = new Set<string>();
 
         for (;;) {
-            const rows = await this.createQuery(repository, edge, values)
+            const { entities: rows, raw } = await this.createQuery(repository, edge, parents)
                 .limit(this.chunkSize)
-                .getMany();
-            const keys = rows.map((row) => identify(edge.metadata, row) as string);
+                .getRawAndEntities();
 
-            // a row still being walked further up: removing this chunk would
-            // take it along through the database cascade, unobserved
-            const isCycle = keys.some((key) => visiting.has(key));
-
-            if (isCycle) {
-                throw DriverError.entityDependentsCycle(edge.metadata.name);
+            // no joins: one raw row per entity, in the same order
+            if (raw.length !== rows.length) {
+                throw DriverError.entityDependentsUnmatched(edge.metadata.name);
             }
 
-            // a row removed before is still there: reading again would not end.
-            // Loop protection only, a last short chunk is not read again.
-            const isStalled = keys.some((key) => removed.has(key));
+            const entries = rows.map((row, index) : EntityDependentEntry => {
+                const key = identify(edge.metadata, row) as string;
 
-            if (isStalled) {
-                throw DriverError.entityDependentsNotRemoved(edge.metadata.name);
-            }
+                const values = edge.relation.joinColumns.map((joinColumn, j) => driver.prepareHydratedValue(
+                    raw[index][`${RAW_ALIAS}${j}`],
+                    joinColumn.referencedColumn!,
+                ));
+
+                const up = paths.get(serialize(values));
+
+                if (!up) {
+                    throw DriverError.entityDependentsUnmatched(edge.metadata.name);
+                }
+
+                // a row the walk came through: removing it would take the
+                // rows after it along through the database cascade, unobserved
+                if (isOnPath(up, edge.metadata, key)) {
+                    throw DriverError.entityDependentsCycle(edge.metadata.name);
+                }
+
+                // removed by the last chunk and still there: reading again
+                // would not end. Loop protection only, a last short chunk is
+                // not read again.
+                if (previous.has(key)) {
+                    throw DriverError.entityDependentsNotRemoved(edge.metadata.name);
+                }
+
+                return {
+                    row,
+                    path: {
+                        metadata: edge.metadata, 
+                        key, 
+                        up, 
+                    }, 
+                };
+            });
 
             let items = rows;
 
-            if (hasDependents) {
-                for (const [index, row] of rows.entries()) {
-                    // removed meanwhile as a dependent of a row before it
-                    if (!removed.has(keys[index])) {
-                        await this.removeDependentsOf(edge.metadata, row, keys[index]);
-                    }
-                }
+            if (hasDependents && entries.length > 0) {
+                await this.removeDependentsOf(edge.metadata, entries);
 
-                items = await this.reselect(repository, edge, values, rows.filter(
-                    (_row, index) => !removed.has(keys[index]),
-                ));
+                items = await this.reselect(repository, edge, parents, rows);
             }
+
+            // read before the remove, which clears the primary key
+            const keys = items.map((row) => identify(edge.metadata, row) as string);
 
             if (items.length > 0) {
-                // read before the remove, which clears the primary key
-                const itemKeys = items.map((row) => identify(edge.metadata, row) as string);
-
                 await repository.remove(items);
                 this.count += items.length;
-
-                itemKeys.forEach((key) => removed.add(key));
             }
+
+            previous = new Set(keys);
 
             if (rows.length < this.chunkSize) {
                 break;
@@ -381,24 +454,26 @@ class EntityDependentsRemover {
     }
 
     /**
-     * The rows which still reference the parent: a subscriber may have
-     * changed or removed one while the dependents were walked.
+     * The rows which still reference a parent: removing the dependents may
+     * have removed one (reached a second way), and a subscriber may have
+     * moved one.
      */
     protected async reselect(
         repository: Repository<ObjectLiteral>,
         edge: EntityDependentEdge,
-        values: unknown[],
+        parents: EntityDependentParent[],
         rows: ObjectLiteral[],
     ) : Promise<ObjectLiteral[]> {
-        if (rows.length === 0) {
-            return rows;
+        const size = Math.max(1, Math.floor(MAX_VALUES / edge.metadata.primaryColumns.length));
+        const keys = new Set<string | undefined>();
+
+        for (let i = 0; i < rows.length; i += size) {
+            const current = await this.createQuery(repository, edge, parents)
+                .andWhereInIds(rows.slice(i, i + size).map((row) => edge.metadata.getEntityIdMap(row)))
+                .getMany();
+
+            current.forEach((row) => keys.add(identify(edge.metadata, row)));
         }
-
-        const current = await this.createQuery(repository, edge, values)
-            .andWhereInIds(rows.map((row) => edge.metadata.getEntityIdMap(row)))
-            .getMany();
-
-        const keys = new Set(current.map((row) => identify(edge.metadata, row)));
 
         return rows.filter((row) => keys.has(identify(edge.metadata, row)));
     }

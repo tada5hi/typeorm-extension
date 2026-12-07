@@ -99,6 +99,14 @@ export function supportsMigrationBaseline(driver?: IntegrationDriver) : boolean 
  * Whether withLockedEntity can lock a row on the driver
  * (typeorm emits FOR UPDATE, or an UPDLOCK hint on mssql).
  */
+/**
+ * A foreign key of a table to itself with ON DELETE CASCADE: mssql refuses
+ * it ("may cause cycles or multiple cascade paths").
+ */
+export function supportsSelfCascade(driver?: IntegrationDriver) : boolean {
+    return supportsSchemaMetadata(driver) && driver !== 'mssql';
+}
+
 export function supportsRowLock(driver?: IntegrationDriver) : boolean {
     return !!driver && driver !== 'mongodb';
 }

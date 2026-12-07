@@ -340,7 +340,7 @@ describe('src/helpers/entity/dependents', () => {
             await items.save(items.create({ rootId: root.id, key }));
         }
 
-        const spy = vi.spyOn(SelectQueryBuilder.prototype, 'getMany');
+        const spy = vi.spyOn(SelectQueryBuilder.prototype, 'getRawAndEntities');
 
         const removed = await removeEntityDependents(ds.manager, CascadeRoot, root, { chunkSize: 2 });
 
@@ -351,11 +351,34 @@ describe('src/helpers/entity/dependents', () => {
         const lengths : number[] = [];
 
         for (const result of spy.mock.results) {
-            lengths.push((await result.value).length);
+            lengths.push((await result.value).entities.length);
         }
 
         expect(lengths.length).toBeGreaterThan(0);
         expect(Math.max(...lengths)).toBeLessThanOrEqual(2);
+    });
+
+    it('should read the dependents of a chunk together', async () => {
+        const { dataSource: ds, root } = await setup();
+        const items = ds.getRepository(CascadeItem);
+        const leaves = ds.getRepository(CascadeLeaf);
+
+        for (const key of ['c', 'd', 'e']) {
+            await items.save(items.create({ rootId: root.id, key }));
+            await leaves.save(leaves.create({ itemRootId: root.id, itemKey: key }));
+        }
+
+        queries.length = 0;
+
+        const removed = await removeEntityDependents(ds.manager, CascadeRoot, root);
+
+        expect(removed).toEqual(ROOT_DEPENDENTS.length + 6);
+
+        // the helper's reads, not the ones repository.remove runs itself
+        const reads = queries.filter((query) => query.startsWith('SELECT') && query.includes('FROM "cascade_leaves" "dependent"'));
+
+        // one read for the leaves of all five items, not one per item
+        expect(reads).toHaveLength(1);
     });
 
     it('should match every column of a composite foreign key', async () => {

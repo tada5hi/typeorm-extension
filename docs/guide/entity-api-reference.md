@@ -270,9 +270,12 @@ from the object, throws an `OptionsError` before anything is removed.
 **Chunks**
 
 Rows are loaded in primary key order, `chunkSize` (default `500`) at a time,
-and removed with `repository.remove(rows)`. No query lists every child at
-once. Once their own dependents are removed, the rows of a chunk are read
-again, so a row a subscriber moved to another parent in the meantime stays.
+and removed with `repository.remove(rows)`. The dependents of a chunk are
+read together, one query per relation for up to 500 parents, so the number
+of queries grows with the number of chunks, not of rows. No query lists
+every child at once. Once their own dependents are removed, the rows of a
+chunk are read again, so a row a subscriber moved to another parent in the
+meantime stays.
 A write from another session between that read and the remove is not
 detected: ride the caller's transaction and lock the rows if that matters.
 

@@ -41,6 +41,7 @@ Not every driver can do everything, so `test/data/typeorm/integration.ts` expose
 | `supportsDatabaseCharset` | everything but mysql/mariadb | only the mysql dialect turns `charset` into a `CHARACTER SET` (and `COLLATE`) clause |
 | `supportsDatabaseLock` | everything but postgres/mysql/mariadb | `withDatabaseLock` refuses them with a `DriverError` (cockroachdb's advisory locks are no-ops) |
 | `supportsRowLock` | mongodb | `withLockedEntity` refuses it with a `DriverError` (typeorm emits no row lock there) |
+| `supportsSelfCascade` | mssql, mongodb | mssql refuses a self-referencing `ON DELETE CASCADE` |
 | `supportsSearchSchema` | all but postgres/cockroachdb/mssql | no `driver.searchSchema` |
 | `supportsSearchPathOption` | all but postgres | no `search_path` option |
 | `supportsMigrationBaseline` | all but postgres/mysql/mariadb | the spec's table snapshot is verified there only |
