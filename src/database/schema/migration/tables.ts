@@ -1,4 +1,4 @@
-import type { DataSourceOptions, QueryRunner } from 'typeorm';
+import type { DataSource, DataSourceOptions, QueryRunner } from 'typeorm';
 import { MigrationPlanError } from '../../../errors';
 
 /**
@@ -22,7 +22,9 @@ export function buildUserTablesStatement(
         case 'mariadb': {
             // information_schema only shows tables the user holds a privilege on
             return {
-                sql: 'SELECT table_name AS name FROM information_schema.tables WHERE table_schema = DATABASE() AND table_type = \'BASE TABLE\'',
+                // mariadb reports a table WITH SYSTEM VERSIONING as SYSTEM VERSIONED
+                sql: 'SELECT table_name AS name FROM information_schema.tables WHERE table_schema = DATABASE() ' +
+                    'AND table_type IN (\'BASE TABLE\', \'SYSTEM VERSIONED\')',
                 parameters: [],
             };
         }
@@ -70,4 +72,37 @@ export async function listUserTableNames(queryRunner: QueryRunner): Promise<stri
     const rows = await queryRunner.query(statement.sql, statement.parameters) as { name?: string, NAME?: string }[];
 
     return rows.map((row) => (row.name ?? row.NAME) as string);
+}
+
+/**
+ * The tables of the current schema: `listed` is the full catalogue listing, `names` leaves out
+ * `ignoreTables` and the migrations and metadata tables.
+ *
+ * @throws MigrationPlanError
+ */
+export async function readUserTableNames(
+    dataSource: DataSource,
+    queryRunner: QueryRunner,
+    ignoreTables: string[] = [],
+): Promise<{
+    listed: string[],
+    names: string[],
+    metadataTable: string
+}> {
+    const { options } = dataSource;
+    const metadataTable = (options as { metadataTableName?: string }).metadataTableName ?? 'typeorm_metadata';
+
+    const skip = new Set<string>([
+        ...ignoreTables,
+        options.migrationsTableName ?? 'migrations',
+        metadataTable,
+    ]);
+
+    const listed = await listUserTableNames(queryRunner);
+
+    return {
+        listed,
+        names: listed.filter((name) => !skip.has(name)),
+        metadataTable,
+    };
 }
