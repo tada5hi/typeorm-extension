@@ -1,0 +1,488 @@
+/* eslint-disable max-classes-per-file */
+import { 
+    DataSource, 
+    EventSubscriber, 
+    IsNull, 
+    SelectQueryBuilder, 
+} from 'typeorm';
+import type {
+    EntitySubscriberInterface,
+    Logger,
+    ObjectLiteral,
+    RemoveEvent,
+} from 'typeorm';
+import {
+    afterEach,
+    describe,
+    expect,
+    it,
+    vi,
+} from 'vitest';
+import { DriverError, OptionsError, removeEntityDependents } from '../../../src';
+import {
+    CASCADE_ENTITIES,
+    CascadeAlias,
+    CascadeItem,
+    CascadeLeaf,
+    CascadeLoose,
+    CascadeNode,
+    CascadeNote,
+    CascadeRoot,
+} from '../../data/entity/cascade';
+import { createDataSourceOptions } from '../../data/typeorm/factory';
+
+type RemoveRecord = {
+    name: string,
+    id: string,
+    entity: ObjectLiteral,
+};
+
+const records : RemoveRecord[] = [];
+const queries : string[] = [];
+const failure = { key: undefined as string | undefined };
+
+@EventSubscriber()
+class RecordingSubscriber implements EntitySubscriberInterface {
+    beforeRemove(event: RemoveEvent<any>) {
+        if (
+            failure.key &&
+            event.metadata.target === CascadeItem &&
+            event.entity?.key === failure.key
+        ) {
+            throw new Error('remove failed');
+        }
+    }
+
+    afterRemove(event: RemoveEvent<any>) {
+        records.push({
+            name: event.metadata.name,
+            id: JSON.stringify(event.entityId),
+            entity: { ...event.entity },
+        });
+    }
+}
+
+@EventSubscriber()
+class NoteSubscriber implements EntitySubscriberInterface<CascadeNote> {
+    listenTo() {
+        return CascadeNote;
+    }
+
+    afterRemove(event: RemoveEvent<CascadeNote>) {
+        records.push({
+            name: event.metadata.name,
+            id: JSON.stringify(event.entityId),
+            entity: { ...event.entity },
+        });
+    }
+}
+
+const logger : Logger = {
+    logQuery: (query: string) => {
+        queries.push(query); 
+    },
+    logQueryError: () => {},
+    logQuerySlow: () => {},
+    logSchemaBuild: () => {},
+    logMigration: () => {},
+    log: () => {},
+};
+
+let dataSource : DataSource | undefined;
+
+async function setup(subscribers: (new () => EntitySubscriberInterface)[] = [RecordingSubscriber]) {
+    dataSource = new DataSource({
+        ...createDataSourceOptions(),
+        entities: CASCADE_ENTITIES,
+        subscribers,
+        synchronize: true,
+        logger,
+    } as any);
+    await dataSource.initialize();
+
+    const roots = dataSource.getRepository(CascadeRoot);
+    const root = await roots.save(roots.create({ code: 'r1' }));
+    const other = await roots.save(roots.create({ code: 'r2' }));
+
+    const items = dataSource.getRepository(CascadeItem);
+    const leaves = dataSource.getRepository(CascadeLeaf);
+
+    for (const [rootId, key] of [[root.id, 'a'], [root.id, 'b'], [other.id, 'a']] as const) {
+        await items.save(items.create({ rootId, key }));
+        await leaves.save([
+            leaves.create({ itemRootId: rootId, itemKey: key }),
+            leaves.create({ itemRootId: rootId, itemKey: key }),
+        ]);
+    }
+
+    const notes = dataSource.getRepository(CascadeNote);
+
+    await notes.save([notes.create({ rootId: root.id }), notes.create({ rootId: other.id })]);
+
+    const aliases = dataSource.getRepository(CascadeAlias);
+
+    await aliases.save([aliases.create({ rootCode: 'r1' }), aliases.create({ rootCode: 'r2' })]);
+
+    const nodes = dataSource.getRepository(CascadeNode);
+    const parent = await nodes.save(nodes.create({ rootId: root.id, parentId: null }));
+
+    await nodes.save(nodes.create({ rootId: root.id, parentId: parent.id }));
+
+    const looses = dataSource.getRepository(CascadeLoose);
+
+    await looses.save(looses.create({ rootId: root.id }));
+
+    records.length = 0;
+    queries.length = 0;
+
+    return {
+        dataSource, 
+        root, 
+        other, 
+    };
+}
+
+async function count(ds: DataSource, target: new () => ObjectLiteral) {
+    return ds.getRepository(target).count();
+}
+
+function names() {
+    return records.map((record) => record.name).sort();
+}
+
+const ROOT_DEPENDENTS = [
+    'CascadeAlias',
+    'CascadeItem', 
+    'CascadeItem',
+    'CascadeLeaf', 
+    'CascadeLeaf', 
+    'CascadeLeaf', 
+    'CascadeLeaf',
+    'CascadeNode', 
+    'CascadeNode',
+    'CascadeNote',
+];
+
+describe('src/helpers/entity/dependents', () => {
+    afterEach(async () => {
+        failure.key = undefined;
+        vi.restoreAllMocks();
+
+        if (dataSource?.isInitialized) {
+            await dataSource.destroy();
+        }
+
+        dataSource = undefined;
+    });
+
+    it('should remove every cascaded dependent through the repository', async () => {
+        const { dataSource: ds, root } = await setup();
+
+        const removed = await removeEntityDependents(ds.manager, CascadeRoot, root);
+
+        expect(names()).toEqual(ROOT_DEPENDENTS);
+        expect(new Set(records.map((record) => `${record.name}${record.id}`)).size).toEqual(records.length);
+        expect(removed).toEqual(ROOT_DEPENDENTS.length);
+        expect(await ds.getRepository(CascadeRoot).findOneBy({ id: root.id })).not.toBeNull();
+
+        // the other root keeps its dependents
+        expect(await count(ds, CascadeItem)).toEqual(1);
+        expect(await count(ds, CascadeLeaf)).toEqual(2);
+        expect(await count(ds, CascadeNote)).toEqual(1);
+        expect(await count(ds, CascadeAlias)).toEqual(1);
+        expect(await count(ds, CascadeNode)).toEqual(0);
+    });
+
+    it('should remove a dependent\'s dependents before the dependent', async () => {
+        const { dataSource: ds, root } = await setup();
+
+        await removeEntityDependents(ds.manager, CascadeRoot, root);
+
+        const itemIndex = (key: string) => records.findIndex(
+            (record) => record.name === 'CascadeItem' &&
+                record.id === JSON.stringify({ rootId: root.id, key }),
+        );
+
+        const leaves = records
+            .map((record, index) => ({ record, index }))
+            .filter(({ record }) => record.name === 'CascadeLeaf');
+
+        expect(leaves).toHaveLength(4);
+
+        for (const { record, index } of leaves) {
+            const item = itemIndex(record.entity.itemKey);
+
+            expect(item).toBeGreaterThan(-1);
+            expect(index).toBeLessThan(item);
+        }
+    });
+
+    it('should remove dependents in chunks', async () => {
+        const { dataSource: ds, root } = await setup();
+
+        const items = ds.getRepository(CascadeItem);
+
+        for (const key of ['c', 'd', 'e']) {
+            await items.save(items.create({ rootId: root.id, key }));
+        }
+
+        const spy = vi.spyOn(SelectQueryBuilder.prototype, 'getMany');
+
+        const removed = await removeEntityDependents(ds.manager, CascadeRoot, root, { chunkSize: 2 });
+
+        expect(removed).toEqual(ROOT_DEPENDENTS.length + 3);
+        expect(records.filter((record) => record.name === 'CascadeItem')).toHaveLength(5);
+        expect(await items.countBy({ rootId: root.id })).toEqual(0);
+
+        const lengths : number[] = [];
+
+        for (const result of spy.mock.results) {
+            lengths.push((await result.value).length);
+        }
+
+        expect(lengths.length).toBeGreaterThan(0);
+        expect(Math.max(...lengths)).toBeLessThanOrEqual(2);
+    });
+
+    it('should match every column of a composite foreign key', async () => {
+        const {
+            dataSource: ds, 
+            root, 
+            other, 
+        } = await setup();
+
+        await removeEntityDependents(ds.manager, CascadeRoot, root);
+
+        const leaves = await ds.getRepository(CascadeLeaf).find();
+
+        expect(leaves).toHaveLength(2);
+
+        for (const leaf of leaves) {
+            expect(leaf.itemRootId).toEqual(other.id);
+            expect(leaf.itemKey).toEqual('a');
+        }
+    });
+
+    it('should read the referenced column of a foreign key to a unique column', async () => {
+        const { dataSource: ds, root } = await setup();
+
+        await removeEntityDependents(ds.manager, CascadeRoot, { id: root.id, code: root.code });
+
+        expect(records.filter((record) => record.name === 'CascadeAlias')).toHaveLength(1);
+
+        const aliases = await ds.getRepository(CascadeAlias).find();
+
+        expect(aliases.map((alias) => alias.rootCode)).toEqual(['r2']);
+    });
+
+    it('should accept a scalar for a single primary key', async () => {
+        const { dataSource: ds, root } = await setup();
+
+        const removed = await removeEntityDependents(ds.manager, CascadeRoot, root.id, { filter: (metadata) => metadata.target !== CascadeAlias });
+
+        expect(removed).toEqual(ROOT_DEPENDENTS.length - 1);
+        expect(names()).not.toContain('CascadeAlias');
+    });
+
+    it('should refuse a scalar for a composite primary key', async () => {
+        const { dataSource: ds } = await setup();
+
+        await expect(removeEntityDependents(ds.manager, CascadeItem, 'a')).rejects.toThrow(OptionsError);
+        expect(records).toHaveLength(0);
+    });
+
+    it('should refuse a parent missing a referenced value', async () => {
+        const { dataSource: ds, root } = await setup();
+
+        await expect(removeEntityDependents(ds.manager, CascadeRoot, { id: root.id })).rejects.toThrow(OptionsError);
+        expect(records).toHaveLength(0);
+        expect(await count(ds, CascadeItem)).toEqual(3);
+    });
+
+    it('should leave a SET NULL relation alone', async () => {
+        const { dataSource: ds, root } = await setup();
+
+        await removeEntityDependents(ds.manager, CascadeRoot, root);
+
+        expect(names()).not.toContain('CascadeLoose');
+        expect(await ds.getRepository(CascadeLoose).countBy({ rootId: root.id })).toEqual(1);
+    });
+
+    it('should skip self references by default', async () => {
+        const { dataSource: ds } = await setup();
+        const [parent] = await ds.getRepository(CascadeNode).find({ where: { parentId: IsNull() }, order: { id: 'ASC' } });
+
+        const removed = await removeEntityDependents(ds.manager, CascadeNode, parent);
+
+        expect(removed).toEqual(0);
+        expect(records).toHaveLength(0);
+    });
+
+    it('should include self references if asked', async () => {
+        const { dataSource: ds } = await setup();
+        const nodes = await ds.getRepository(CascadeNode).find({ order: { id: 'ASC' } });
+        const parent = nodes[0];
+        const child = nodes[1];
+
+        const removed = await removeEntityDependents(ds.manager, CascadeNode, parent, { includeSelfReferences: true });
+
+        expect(removed).toEqual(1);
+        expect(records.map((record) => record.id)).toEqual([JSON.stringify(child.id)]);
+    });
+
+    it('should remove a tree below a root once per row if self references are included', async () => {
+        const { dataSource: ds, root } = await setup();
+        const nodes = await ds.getRepository(CascadeNode).find({ order: { id: 'ASC' } });
+
+        const removed = await removeEntityDependents(ds.manager, CascadeRoot, root, { includeSelfReferences: true });
+
+        expect(removed).toEqual(ROOT_DEPENDENTS.length);
+
+        const order = records
+            .filter((record) => record.name === 'CascadeNode')
+            .map((record) => record.id);
+
+        expect(order).toEqual([
+            JSON.stringify(nodes[1].id),
+            JSON.stringify(nodes[0].id),
+        ]);
+    });
+
+    it('should leave entities no subscriber observes to the database cascade', async () => {
+        const { dataSource: ds, root } = await setup([NoteSubscriber]);
+
+        const removed = await removeEntityDependents(ds.manager, CascadeRoot, root);
+
+        expect(removed).toEqual(1);
+        expect(names()).toEqual(['CascadeNote']);
+
+        const reads = queries.filter((query) => query.startsWith('SELECT'));
+
+        expect(reads.some((query) => query.includes('cascade_items'))).toBeFalsy();
+        expect(reads.some((query) => query.includes('cascade_leaves'))).toBeFalsy();
+
+        await ds.getRepository(CascadeRoot).remove(root);
+
+        expect(await count(ds, CascadeItem)).toEqual(1);
+        expect(await count(ds, CascadeLeaf)).toEqual(2);
+    });
+
+    it('should walk an unobserved entity which leads to an observed one', async () => {
+        @EventSubscriber()
+        class LeafSubscriber implements EntitySubscriberInterface<CascadeLeaf> {
+            listenTo() {
+                return CascadeLeaf;
+            }
+
+            afterRemove(event: RemoveEvent<CascadeLeaf>) {
+                records.push({
+                    name: event.metadata.name, 
+                    id: JSON.stringify(event.entityId), 
+                    entity: {}, 
+                });
+            }
+        }
+
+        const { dataSource: ds, root } = await setup([LeafSubscriber]);
+
+        const removed = await removeEntityDependents(ds.manager, CascadeRoot, root);
+
+        expect(names()).toEqual(['CascadeLeaf', 'CascadeLeaf', 'CascadeLeaf', 'CascadeLeaf']);
+        // the items are removed through the repository too, to reach the leaves
+        expect(removed).toEqual(6);
+    });
+
+    it('should count a subscriber of Object as observing every entity', async () => {
+        @EventSubscriber()
+        class ObjectSubscriber implements EntitySubscriberInterface {
+            listenTo() {
+                return Object;
+            }
+        }
+
+        const { dataSource: ds, root } = await setup([ObjectSubscriber]);
+
+        expect(await removeEntityDependents(ds.manager, CascadeRoot, root)).toEqual(ROOT_DEPENDENTS.length);
+    });
+
+    it('should only walk relations the filter accepts', async () => {
+        const { dataSource: ds, root } = await setup();
+
+        const removed = await removeEntityDependents(ds.manager, CascadeRoot, root, { filter: (metadata, relation) => metadata.target === CascadeNote && relation.propertyName === 'root' });
+
+        expect(removed).toEqual(1);
+        expect(names()).toEqual(['CascadeNote']);
+    });
+
+    it('should refuse \'chunk\' inside a transaction', async () => {
+        const { dataSource: ds, root } = await setup();
+
+        await expect(ds.manager.transaction(
+            (manager) => removeEntityDependents(manager, CascadeRoot, root),
+        )).rejects.toThrow(OptionsError);
+        expect(records).toHaveLength(0);
+    });
+
+    it('should refuse \'caller\' outside a transaction', async () => {
+        const { dataSource: ds, root } = await setup();
+
+        await expect(removeEntityDependents(ds.manager, CascadeRoot, root, { transaction: 'caller' })).rejects.toThrow(OptionsError);
+        expect(records).toHaveLength(0);
+    });
+
+    it('should ride the caller\'s transaction', async () => {
+        const { dataSource: ds, root } = await setup();
+
+        await expect(ds.manager.transaction(async (manager) => {
+            const removed = await removeEntityDependents(manager, CascadeRoot, root, { transaction: 'caller' });
+
+            expect(removed).toEqual(ROOT_DEPENDENTS.length);
+
+            throw new Error('rollback');
+        })).rejects.toThrow('rollback');
+
+        expect(await count(ds, CascadeItem)).toEqual(3);
+        expect(await count(ds, CascadeLeaf)).toEqual(6);
+        expect(await count(ds, CascadeNote)).toEqual(2);
+        expect(await count(ds, CascadeNode)).toEqual(2);
+    });
+
+    it('should finish the job when run again after a failure', async () => {
+        const { dataSource: ds, root } = await setup();
+
+        failure.key = 'b';
+        await expect(removeEntityDependents(ds.manager, CascadeRoot, root, { chunkSize: 2 })).rejects.toThrow('remove failed');
+
+        // the leaves went in chunks of their own, the chunk of items rolled back
+        const first = records.length;
+
+        expect(names().filter((name) => name === 'CascadeLeaf')).toHaveLength(4);
+        expect(names()).not.toContain('CascadeItem');
+        expect(await count(ds, CascadeItem)).toEqual(3);
+
+        failure.key = undefined;
+
+        const removed = await removeEntityDependents(ds.manager, CascadeRoot, root, { chunkSize: 2 });
+
+        expect(first + removed).toEqual(ROOT_DEPENDENTS.length);
+        expect(names()).toEqual(ROOT_DEPENDENTS);
+    });
+
+    it('should refuse to loop on rows a remove does not delete', async () => {
+        const { dataSource: ds, root } = await setup();
+
+        await ds.query('CREATE TRIGGER keep_notes BEFORE DELETE ON cascade_notes BEGIN SELECT RAISE(IGNORE); END');
+
+        await expect(removeEntityDependents(ds.manager, CascadeRoot, root, { chunkSize: 1 })).rejects.toThrow(DriverError);
+    });
+
+    it('should refuse a non positive chunk size', async () => {
+        const { dataSource: ds, root } = await setup();
+
+        for (const chunkSize of [0, -1, 1.5, NaN]) {
+            await expect(removeEntityDependents(ds.manager, CascadeRoot, root, { chunkSize })).rejects.toThrow(OptionsError);
+        }
+
+        expect(records).toHaveLength(0);
+    });
+});

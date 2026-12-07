@@ -47,6 +47,39 @@ export class OptionsError extends TypeormExtensionError {
         );
     }
 
+    static entityDependentsChunkSize(value: unknown) {
+        return new OptionsError(
+            `The chunk size for removing entity dependents must be a positive integer, got ${String(value)}.`,
+        );
+    }
+
+    static entityDependentsTransaction(mode: 'chunk' | 'caller') {
+        if (mode === 'chunk') {
+            return new OptionsError(
+                'The entity dependents can not be removed chunk by chunk, the manager runs inside a transaction: ' +
+                'pass transaction: \'caller\' to ride it, or use a manager outside of a transaction.',
+            );
+        }
+
+        return new OptionsError(
+            'The entity dependents can not ride the caller\'s transaction, the manager runs none: ' +
+            'call it inside manager.transaction(), or pass transaction: \'chunk\'.',
+        );
+    }
+
+    static entityDependentsParentScalar(entity: string) {
+        return new OptionsError(
+            `The entity ${entity} has a composite primary key: pass the parent as an object holding every primary column.`,
+        );
+    }
+
+    static entityDependentsParentValue(entity: string, property: string, dependent: string) {
+        return new OptionsError(
+            `The parent ${entity} lacks the value of ${property}, which ${dependent} references: ` +
+            'pass the loaded row or an object holding it.',
+        );
+    }
+
     static databaseNotDefined() {
         return new OptionsError('The database name to connect to is not defined.');
     }

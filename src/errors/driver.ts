@@ -39,6 +39,13 @@ export class DriverError extends TypeormExtensionError {
         );
     }
 
+    static entityDependentsNotRemoved(entity: string) {
+        return new DriverError(
+            `Rows of ${entity} are still there after they were removed (e.g. a trigger ignoring the delete), ` +
+            'removing them again would not end.',
+        );
+    }
+
     static connectionClosed() {
         return new DriverError('The database connection has already been closed.');
     }
