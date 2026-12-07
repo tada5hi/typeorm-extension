@@ -101,7 +101,7 @@ One of those round trips runs against `[User, Role]` rather than a single entity
 
 `test/data/` is a small shared fixture project that looks like a real consumer of the library:
 
-- **`test/data/entity/`** — `User`, `Role` TypeORM entities with a many-to-one relation. `Account` (column names differing from property names, composite unique key) and `Tenant` / `Membership` (composite primary key referenced by a composite foreign key) exist for the entity helpers: the naming and composite-key paths are invisible on `User` / `Role`, where property and column names coincide. `Cascade*` (`CASCADE_ENTITIES` in `cascade.ts`) holds the cascade shapes of `removeEntityDependents`: composite keys, a foreign key to a unique column, a one-to-one, a self reference, `SET NULL`. Not in `createDataSourceOptions()`.
+- **`test/data/entity/`** — `User`, `Role` TypeORM entities with a many-to-one relation. `Account` (column names differing from property names, composite unique key) and `Tenant` / `Membership` (composite primary key referenced by a composite foreign key) exist for the entity helpers: the naming and composite-key paths are invisible on `User` / `Role`, where property and column names coincide. `Cascade*` (`cascade.ts`) serves `removeEntityDependents`, outside `createDataSourceOptions()`.
 - **`test/data/factory/`** — Faker factories that produce `User` and `Role` instances.
 - **`test/data/seed/`** — Seeders that exercise `factoryManager` and persist to the DB.
 - **`test/data/typeorm/`**

@@ -10,7 +10,7 @@ A TypeScript library that extends [TypeORM](https://typeorm.io) with:
 - A row-level locked read-modify-write (`withLockedEntity`): one row read with a write lock (`FOR UPDATE`, an `UPDLOCK` hint on mssql) inside a transaction (postgres, cockroachdb, mysql, mariadb, oracle, mssql); `isRowLockSupported` exposes that driver check.
 - Driver error classifiers (`isDatabaseUniqueViolationError`, `isDatabaseForeignKeyViolationError`, `isDatabaseLockConflictError`) that read the vendor code wherever the driver puts it, and `readDatabaseErrorCode`, which returns that code as a plain token.
 - A seeder/factory system (similar to Laravel). The factory callback brings its own data generator; the library ships none.
-- Entity runtime helpers (`getEntityName`, `getEntityMetadata`, `getEntityPropertyNames`, `validateEntityJoinColumns`, `isEntityUnique`, `removeEntityDependents`) for downstream CRUD layers. `removeEntityDependents` removes the rows an `ON DELETE CASCADE` would take through the repository, so subscribers fire for each.
+- Entity runtime helpers (`getEntityName`, `getEntityMetadata`, `getEntityPropertyNames`, `validateEntityJoinColumns`, `isEntityUnique`, `removeEntityDependents`) for downstream CRUD layers. `removeEntityDependents` removes cascaded rows through the repository, so subscribers fire.
 - A data-source registry with auto-discovery and lazy initialization.
 - A CLI (`typeorm-extension`) wrapping the above for use in npm scripts.
 
