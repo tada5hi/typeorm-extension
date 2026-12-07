@@ -14,7 +14,8 @@ version if you depend on them.
 Every helper which queries the database accepts an optional `DataSource`. If
 none is provided, the [registered instance](./data-source#multiple-instances) is resolved via
 `useDataSource()`. `getEntityName` is the exception: it only inspects the given
-entity and never touches a data source.
+entity and never touches a data source. `removeEntityDependents` takes the
+`EntityManager` to work through instead, so it can run inside a transaction.
 
 ## `getEntityName`
 
@@ -198,6 +199,88 @@ if (!unique) {
     throw new Error('A user with this name already exists.');
 }
 ```
+
+## `removeEntityDependents`
+
+```typescript
+declare function removeEntityDependents<T extends ObjectLiteral>(
+    manager: EntityManager,
+    target: EntityTarget<T>,
+    parent: ObjectLiteral | string | number,
+    options?: EntityDependentsRemoveOptions,
+) : Promise<number>;
+
+type EntityDependentsRemoveOptions = {
+    chunkSize?: number,
+    filter?: (metadata: EntityMetadata, relation: RelationMetadata) => boolean,
+    includeSelfReferences?: boolean,
+    transaction?: 'chunk' | 'caller',
+};
+```
+
+A database `ON DELETE CASCADE` fires no TypeORM subscriber. An application whose
+subscribers do work on every write (an audit log, realtime messages, cache
+invalidation) never hears about the rows a cascade takes along. This helper
+removes those rows through the repository first, so `beforeRemove` and
+`afterRemove` fire for each, and returns how many it removed. The caller then
+removes the parent itself.
+
+```typescript
+import { removeEntityDependents } from 'typeorm-extension';
+
+await removeEntityDependents(manager, Role, role);
+await manager.remove(role);
+```
+
+**Which rows**
+
+- Every many-to-one relation, and every owning one-to-one relation, with
+  `onDelete: 'CASCADE'` to the parent's entity, recursively. A row's own
+  dependents are removed before the row.
+- Relations of an entity to itself (tree parents) are skipped, the database
+  cascade takes their rows. Set `includeSelfReferences: true` to walk them too.
+- By default only entities a subscriber observes are walked, directly or
+  through a dependent of their own: a subscriber without `listenTo`, one
+  listening to `Object`, to the entity or to a class it extends. Without a
+  listener the database cascade does the same job faster. A `filter` replaces
+  this default: walking continues only through the relations it accepts.
+- The dependent graph is read from the manager's data source on every call.
+
+**The parent**
+
+Pass the loaded row, or an object holding the columns the dependents reference.
+Each foreign key reads the value of the column it references, so composite
+keys and foreign keys to a unique column which is not the primary key work. A
+scalar is accepted as the primary key of an entity with a single primary
+column. A scalar for a composite primary key, or a referenced value missing
+from the object, throws an `OptionsError` before anything is removed.
+
+**Chunks**
+
+Rows are loaded in primary key order, `chunkSize` (default `500`) at a time,
+and removed with `repository.remove(rows)`. No query lists every child at
+once.
+
+**Transactions**
+
+- `'chunk'` (default): every chunk is removed in a transaction of its own. A
+  failure leaves the parent with fewer dependents, every removed one observed,
+  and running the call again finishes the job. The manager must not run a
+  transaction.
+- `'caller'`: every chunk rides the manager's transaction, which must be
+  active. Use it to remove the parent and its dependents all or nothing:
+
+```typescript
+await dataSource.manager.transaction(async (manager) => {
+    await removeEntityDependents(manager, Role, role, { transaction: 'caller' });
+    await manager.remove(role);
+});
+```
+
+A mode which does not match the manager throws an `OptionsError` before
+anything is read, as does a `chunkSize` which is not a positive integer. If
+rows are still there after they were removed (e.g. a trigger ignores the
+delete), a `DriverError` is thrown instead of reading them again.
 
 ## Errors
 
