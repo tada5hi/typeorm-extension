@@ -40,7 +40,7 @@ typeorm-extension/
 │   ├── env/                    # `useEnv()` — read TYPEORM_* / DB_* env vars (via envix)
 │   ├── errors/                 # TypeormExtensionError + DriverError + OptionsError + SchemaDriftError + SchemaAlterationError + DatabaseLockError + EntityMetadataError + EntityRelationLookupError (one class per file)
 │   ├── helpers/                # Entity runtime helpers
-│   │   └── entity/             # name, metadata, property-names, join-column validation, uniqueness
+│   │   └── entity/             # name, metadata, property-names, joins, uniqueness, dependents/
 │   ├── runtime/                # Process-global state registry (internal, not in the public barrel)
 │   │   ├── cache.ts            # AsyncKeyedCache — keyed get-or-build with concurrent dedupe
 │   │   └── module.ts           # RuntimeRegistry + useRuntimeRegistry() — owns data sources, options, env, factories
