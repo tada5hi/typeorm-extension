@@ -255,7 +255,15 @@ class EntityDependentsRemover {
         const visiting = this.useKeys(this.visiting, edge.metadata);
 
         for (;;) {
-            const qb = repository.createQueryBuilder(ALIAS);
+            // soft-deleted rows too, the database cascade takes them as well;
+            // select: false columns too, the next edge may reference one
+            const qb = repository.createQueryBuilder(ALIAS).withDeleted();
+
+            for (const column of edge.metadata.columns) {
+                if (!column.isSelect) {
+                    qb.addSelect(`${ALIAS}.${column.propertyPath}`);
+                }
+            }
 
             edge.relation.joinColumns.forEach((joinColumn, index) => {
                 qb.andWhere(
@@ -271,7 +279,8 @@ class EntityDependentsRemover {
             const rows = await qb.limit(this.chunkSize).getMany();
             const keys = rows.map((row) => identify(edge.metadata, row));
 
-            // a row removed before is still there: reading again would not end
+            // a row removed before is still there: reading again would not end.
+            // Loop protection only, a last short chunk is not read again.
             const isStalled = keys.some((key) => removed.has(key));
 
             if (isStalled) {

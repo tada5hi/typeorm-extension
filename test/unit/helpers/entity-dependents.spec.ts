@@ -3,6 +3,7 @@ import {
     AfterRemove,
     Column,
     DataSource,
+    DeleteDateColumn,
     Entity,
     EventSubscriber,
     IsNull,
@@ -81,6 +82,55 @@ class NoteSubscriber implements EntitySubscriberInterface<CascadeNote> {
             entity: { ...event.entity },
         });
     }
+}
+
+@Entity({ name: 'cascade_archived' })
+class CascadeArchived {
+    @PrimaryGeneratedColumn()
+    id: number;
+
+    @Column({ type: 'int' })
+    rootId: number;
+
+    @ManyToOne(() => CascadeRoot, { onDelete: 'CASCADE' })
+    @JoinColumn({ name: 'rootId' })
+    root?: CascadeRoot;
+
+    @DeleteDateColumn()
+    deletedAt?: Date | null;
+}
+
+@Entity({ name: 'cascade_hidden' })
+class CascadeHidden {
+    @PrimaryGeneratedColumn()
+    id: number;
+
+    @Column({ type: 'int' })
+    rootId: number;
+
+    @ManyToOne(() => CascadeRoot, { onDelete: 'CASCADE' })
+    @JoinColumn({ name: 'rootId' })
+    root?: CascadeRoot;
+
+    @Column({
+        type: 'varchar', 
+        unique: true, 
+        select: false, 
+    })
+    code: string;
+}
+
+@Entity({ name: 'cascade_hidden_leaves' })
+class CascadeHiddenLeaf {
+    @PrimaryGeneratedColumn()
+    id: number;
+
+    @Column({ type: 'varchar' })
+    hiddenCode: string;
+
+    @ManyToOne(() => CascadeHidden, { onDelete: 'CASCADE' })
+    @JoinColumn({ name: 'hiddenCode', referencedColumnName: 'code' })
+    hidden?: CascadeHidden;
 }
 
 @Entity({ name: 'cascade_listened' })
@@ -412,6 +462,35 @@ describe('src/helpers/entity/dependents', () => {
         expect(removed).toEqual(ROOT_DEPENDENTS.length);
         expect(records.filter((record) => record.name === 'CascadeNode')).toHaveLength(2);
         expect(await nodes.count()).toEqual(0);
+    });
+
+    it('should remove a soft-deleted dependent too', async () => {
+        const { dataSource: ds, root } = await setup(undefined, [CascadeArchived]);
+        const archived = ds.getRepository(CascadeArchived);
+        const row = await archived.save(archived.create({ rootId: root.id }));
+
+        await archived.softRemove(row);
+        records.length = 0;
+
+        await removeEntityDependents(ds.manager, CascadeRoot, root);
+
+        expect(records.filter((record) => record.name === 'CascadeArchived')).toHaveLength(1);
+        expect(await archived.count({ withDeleted: true })).toEqual(0);
+    });
+
+    it('should read a referenced column which is not selected by default', async () => {
+        const { dataSource: ds, root } = await setup(undefined, [CascadeHidden, CascadeHiddenLeaf]);
+        const hidden = ds.getRepository(CascadeHidden);
+        const leaves = ds.getRepository(CascadeHiddenLeaf);
+
+        await hidden.save(hidden.create({ rootId: root.id, code: 'h1' }));
+        await leaves.save(leaves.create({ hiddenCode: 'h1' }));
+        records.length = 0;
+
+        await removeEntityDependents(ds.manager, CascadeRoot, root);
+
+        expect(records.filter((record) => record.name.startsWith('CascadeHidden')).map((record) => record.name))
+            .toEqual(['CascadeHiddenLeaf', 'CascadeHidden']);
     });
 
     it('should count an entity listener as observing its entity', async () => {

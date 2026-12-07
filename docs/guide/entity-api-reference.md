@@ -284,8 +284,14 @@ await dataSource.manager.transaction(async (manager) => {
 
 A mode which does not match the manager throws an `OptionsError` before
 anything is read, as does a `chunkSize` which is not a positive integer. If
-rows are still there after they were removed (e.g. a trigger ignores the
-delete), a `DriverError` is thrown instead of reading them again.
+a full chunk is read again with rows still there after they were removed
+(e.g. a trigger ignores the delete), a `DriverError` is thrown instead of
+looping. That guard only stops the loop: deletes are not verified otherwise,
+so a last chunk shorter than `chunkSize` is not read again.
+
+Soft-deleted rows are removed too, since the database cascade takes them as
+well, and columns marked `select: false` are read where a foreign key
+references them.
 
 ## Errors
 
