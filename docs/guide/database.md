@@ -85,10 +85,12 @@ The result has three fields:
 - `exists`: whether the database exists. A missing database is reported as `false`, on cockroachdb as well.
   Any failure to connect (also wrong credentials or an unreachable host) is reported as `false`. On better-sqlite3,
   connecting creates a missing database file, so `exists` is `true` there.
-- `schema`: whether the schema is up to date. With migrations configured, this is `true` when none are pending.
+- `schema`: whether the schema is up to date. With migrations configured, this is `true` when the
+  [migration runner](./migrations) has nothing left to do, so it is `false` while a baseline is still to be adopted.
   Without migrations, a database which already has a migrations table counts as up to date only when no entities are
   defined. Otherwise the entity tables are compared against the entity metadata.
-- `migrationsPending`: the migrations which have not run yet.
+- `migrationsPending`: the migrations the runner would run, missing legacy migrations first. A baseline the runner
+  adopts is not listed. A database state the runner refuses makes `checkDatabase` throw that `MigrationPlanError`.
 
 Where the data source comes from:
 

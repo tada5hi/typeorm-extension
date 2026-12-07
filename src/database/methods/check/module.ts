@@ -1,9 +1,10 @@
 import type { DataSourceOptions } from 'typeorm';
-import { DataSource, MigrationExecutor } from 'typeorm';
+import { DataSource } from 'typeorm';
 import { useDataSourceOptions } from '../../../data-source';
 import { useRuntimeRegistry } from '../../../runtime';
 import { hasStringProperty } from '../../../utils';
 import { isDatabaseNotFoundError } from '../../error/module';
+import { isMigrationPlanEmpty, planDatabaseMigrations } from '../../schema/migration';
 import type { DatabaseCheckContext, DatabaseCheckResult } from './types';
 
 /**
@@ -86,11 +87,13 @@ export async function checkDatabase(context: DatabaseCheckContext = {}) : Promis
             dataSource.migrations &&
             dataSource.migrations.length > 0
         ) {
-            const migrationExecutor = new MigrationExecutor(dataSource, queryRunner);
+            // the runner's plan: a baseline to adopt is not pending, a refused state throws.
+            const plan = await planDatabaseMigrations(dataSource, { queryRunner });
 
-            result.migrationsPending = await migrationExecutor.getPendingMigrations();
+            result.migrationsPending = [...plan.legacy, ...plan.pending];
 
-            result.schema = result.migrationsPending.length === 0;
+            // false while the baseline marker is still to be recorded.
+            result.schema = isMigrationPlanEmpty(plan);
         } else if (dataSource.options.type === 'mongodb') {
             // mongodb has no tables to probe, collections appear on first write.
             result.schema = true;

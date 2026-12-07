@@ -44,8 +44,9 @@ console.log(executed.map((migration) => migration.name));
 `synchronizeDatabaseSchema` and `createDatabase({ synchronize: true })` run through this runner, so a baseline is
 honoured there without further configuration. `synchronizeDatabaseSchema` runs unlocked unless `lock` is set
 (`true` takes `MIGRATION_LOCK_NAME`, a string takes that name), so a project running baselines through it on several
-replicas must pass `lock: true`. It accepts `transaction` and `ignoreTables`, and initializes a data source passed in with
-`migrationsRun` turned off. On a project with a baseline it refuses `synchronize` and `dropSchema` (options or an
+replicas must pass `lock: true`. It accepts `transaction` and `ignoreTables`. An uninitialized data source passed in is
+initialized in place, unless it sets `migrationsRun`: then it stays uninitialized, and the run uses a separate instance
+with `migrationsRun` turned off, which is destroyed afterwards. On a project with a baseline it refuses `synchronize` and `dropSchema` (options or an
 uninitialized data source) with a `MigrationPlanError` before initializing, since `initialize()` would apply them
 before the baseline checks run. Without a baseline they behave as before.
 
@@ -137,6 +138,9 @@ export class Baseline1795000000000 extends MigrationBaseline {
   refused, rather than run as an ordinary migration.
 - Baselines need the empty-schema check, which exists for postgres, cockroachdb, mysql, mariadb, better-sqlite3,
   mssql and oracle. MongoDB is refused with a `MigrationPlanError`; without a baseline it runs as before.
+  The check looks at the configured `schema`, else the current one (on oracle the connecting user's). Tables in the
+  oracle recycle bin do not count.
+- `checkDatabase` lists pending migrations from the same plan, so a baseline to adopt is not reported as pending.
 
 ### Generating a baseline
 

@@ -1,3 +1,4 @@
+/* eslint-disable max-classes-per-file */
 import fs from 'node:fs';
 import path from 'node:path';
 import type { DataSourceOptions, MigrationInterface } from 'typeorm';
@@ -9,9 +10,19 @@ import {
     it,
     vi,
 } from 'vitest';
-import { checkDatabase, setDataSource } from '../../../src';
+import type { MigrationsInput } from '../../../src';
+import {
+    MigrationBaseline,
+    MigrationPlanError,
+    checkDatabase,
+    setDataSource,
+} from '../../../src';
 import { useRuntimeRegistry } from '../../../src/runtime';
 import { createDataSource, createDataSourceOptions } from '../../data/typeorm/factory';
+import { AddWidgetSize1700000000004 } from '../../data/typeorm/migration-baseline/add-widget-size';
+import { Baseline1700000000003 } from '../../data/typeorm/migration-baseline/baseline';
+import { AddWidgetColor1700000000002 } from '../../data/typeorm/migration-baseline/legacy/add-widget-color';
+import { CreateWidget1700000000001 } from '../../data/typeorm/migration-baseline/legacy/create-widget';
 
 /**
  * typeorm refuses a migration class without a timestamp suffix
@@ -351,6 +362,98 @@ describe('src/database/methods/check', () => {
             expect(result.schema).toBe(true);
             expect(counter.createQueryRunner).toBeGreaterThanOrEqual(1);
             expect(dataSource.isInitialized).toBe(true);
+        });
+    });
+
+    describe('with a baseline migration', () => {
+        const LEGACY = [CreateWidget1700000000001, AddWidgetColor1700000000002];
+        const CURRENT = [Baseline1700000000003, AddWidgetSize1700000000004];
+
+        const names = (items: { name: string }[]) => items.map((item) => item.name);
+
+        function migrationOptions(migrations: MigrationsInput) : DataSourceOptions {
+            return {
+                type: 'better-sqlite3', 
+                database: databasePath, 
+                migrations, 
+            };
+        }
+
+        async function runFile(migrations: MigrationsInput) {
+            fs.mkdirSync(path.dirname(databasePath), { recursive: true });
+
+            const runner = new DataSource(migrationOptions(migrations));
+
+            await runner.initialize();
+
+            try {
+                await runner.runMigrations();
+            } finally {
+                await runner.destroy();
+            }
+        }
+
+        it('should list the baseline on a fresh database', async () => {
+            fs.mkdirSync(path.dirname(databasePath), { recursive: true });
+
+            const result = await checkDatabase({ options: migrationOptions(CURRENT) });
+
+            expect(result.schema).toBe(false);
+            expect(names(result.migrationsPending)).toEqual(['Baseline1700000000003', 'AddWidgetSize1700000000004']);
+        });
+
+        it('should not list a baseline the runner adopts', async () => {
+            await runFile(LEGACY);
+
+            const result = await checkDatabase({ options: migrationOptions(CURRENT) });
+
+            expect(result.schema).toBe(false);
+            expect(names(result.migrationsPending)).toEqual(['AddWidgetSize1700000000004']);
+        });
+
+        it('should list a missing legacy migration before the pending ones', async () => {
+            await runFile([CreateWidget1700000000001]);
+
+            const result = await checkDatabase({ options: migrationOptions(CURRENT) });
+
+            expect(names(result.migrationsPending)).toEqual(['AddWidgetColor1700000000002', 'AddWidgetSize1700000000004']);
+        });
+
+        it('should report a schema out of date while only the baseline marker is missing', async () => {
+            await runFile(LEGACY);
+
+            const result = await checkDatabase({ options: migrationOptions([Baseline1700000000003]) });
+
+            expect(result).toEqual({
+                exists: true,
+                schema: false,
+                migrationsPending: [],
+            });
+        });
+
+        it('should report an up-to-date schema once the baseline is recorded', async () => {
+            await runFile([Baseline1700000000003, AddWidgetSize1700000000004]);
+
+            const result = await checkDatabase({ options: migrationOptions(CURRENT) });
+
+            expect(result).toEqual({
+                exists: true,
+                schema: true,
+                migrationsPending: [],
+            });
+        });
+
+        it('should throw the refusal of the runner', async () => {
+            await runFile(LEGACY);
+
+            class NoLegacyBaseline1700000000003 extends MigrationBaseline {
+                async up(): Promise<void> {
+                    // noop
+                }
+            }
+
+            await expect(checkDatabase({ options: migrationOptions([NoLegacyBaseline1700000000003]) }))
+                .rejects.toBeInstanceOf(MigrationPlanError);
         });
     });
 });
