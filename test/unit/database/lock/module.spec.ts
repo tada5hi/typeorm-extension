@@ -1,7 +1,15 @@
-import { describe, expect, it } from 'vitest';
+import type { DataSource } from 'typeorm';
+import {
+    describe,
+    expect,
+    it,
+    vi,
+} from 'vitest';
 import { DatabaseLockError, DriverError, withDatabaseLock } from '../../../../src';
 import { isDatabaseLockAcquired } from '../../../../src/database/lock/module';
+import type { FakeQueryRunnerOptions } from '../../../data/typeorm/FakeQueryRunner';
 import { createFakeQueryRunner } from '../../../data/typeorm/FakeQueryRunner';
+import { createDataSource } from '../../../data/typeorm/factory';
 
 describe('src/database/lock', () => {
     it('should read the acquired flag of every driver', () => {
@@ -316,5 +324,142 @@ describe('src/database/lock', () => {
 
         expect(output).toEqual('done');
         expect(queryRunner.queries).toHaveLength(0);
+    });
+
+    describe('with a data source', () => {
+        /**
+         * A stand-in for a DataSource on a driver with a lock: it hands out
+         * one recording query runner and counts its releases.
+         */
+        function createFakeDataSource(options: FakeQueryRunnerOptions) {
+            const queryRunner = createFakeQueryRunner(options);
+            const state = { created: 0, released: 0 };
+
+            Object.assign(queryRunner, {
+                isReleased: false,
+                async release() {
+                    state.released++;
+                    Object.assign(queryRunner, { isReleased: true });
+                },
+            });
+
+            const dataSource = {
+                '@instanceof': Symbol.for('DataSource'),
+                options: { type: options.type },
+                createQueryRunner: () => {
+                    state.created++;
+
+                    return queryRunner;
+                },
+            } as unknown as DataSource;
+
+            return {
+                dataSource, 
+                queryRunner, 
+                state, 
+            };
+        }
+
+        it('should run the callback without creating a query runner on an unsupported driver if not strict', async () => {
+            const dataSource = createDataSource();
+            const spy = vi.spyOn(dataSource, 'createQueryRunner');
+
+            const output = await withDatabaseLock(dataSource, 'migrations', async () => 'done', { strict: false });
+
+            expect(output).toEqual('done');
+            expect(spy).not.toHaveBeenCalled();
+        });
+
+        it('should refuse a data source on an unsupported driver', async () => {
+            const dataSource = createDataSource();
+            const spy = vi.spyOn(dataSource, 'createQueryRunner');
+
+            await expect(withDatabaseLock(dataSource, 'migrations', async () => 'done'))
+                .rejects.toThrow(DriverError);
+            expect(spy).not.toHaveBeenCalled();
+        });
+
+        it('should create, lock and release a query runner', async () => {
+            const {
+                dataSource, 
+                queryRunner, 
+                state, 
+            } = createFakeDataSource({
+                type: 'postgres',
+                respond: () => [{ acquired: true }],
+            });
+
+            const output = await withDatabaseLock(dataSource, 'migrations', async () => {
+                expect(queryRunner.queries).toHaveLength(1);
+                expect(state.released).toEqual(0);
+
+                return 'done';
+            });
+
+            expect(output).toEqual('done');
+            expect(queryRunner.queries).toEqual([
+                'SELECT pg_try_advisory_lock(hashtextextended($1, 0)) AS "acquired"',
+                'SELECT pg_advisory_unlock(hashtextextended($1, 0)) AS "released"',
+            ]);
+            expect(state).toEqual({ created: 1, released: 1 });
+        });
+
+        it('should release the created query runner if the callback throws', async () => {
+            const {
+                dataSource, 
+                queryRunner, 
+                state, 
+            } = createFakeDataSource({
+                type: 'mysql',
+                respond: () => [{ acquired: '1' }],
+            });
+
+            await expect(withDatabaseLock(dataSource, 'migrations', async () => {
+                throw new Error('boom');
+            })).rejects.toThrow('boom');
+
+            expect(queryRunner.queries).toHaveLength(2);
+            expect(state).toEqual({ created: 1, released: 1 });
+        });
+
+        it('should release the created query runner if the lock times out', async () => {
+            const { dataSource, state } = createFakeDataSource({
+                type: 'mysql',
+                respond: () => [{ acquired: '0' }],
+            });
+
+            await expect(withDatabaseLock(dataSource, 'migrations', async () => 'done', { timeout: 0 }))
+                .rejects.toBeInstanceOf(DatabaseLockError);
+            expect(state).toEqual({ created: 1, released: 1 });
+        });
+
+        it('should keep the release failure if the session was already ended', async () => {
+            const {
+                dataSource, 
+                queryRunner, 
+                state, 
+            } = createFakeDataSource({
+                type: 'mysql',
+                respond: (query) => {
+                    if (query.includes('RELEASE_LOCK')) {
+                        throw new Error('connection lost');
+                    }
+
+                    return [{ acquired: '1' }];
+                },
+            });
+
+            // the discard ends the session and marks the runner released
+            Object.assign(queryRunner, { databaseConnection: { destroy: () => {} } });
+
+            const error = await withDatabaseLock(dataSource, 'migrations', async () => 'done')
+                .catch((e) => e);
+
+            expect(error).toBeInstanceOf(DatabaseLockError);
+            expect(error.cause.message).toEqual('connection lost');
+            expect(queryRunner.isReleased).toBe(true);
+            // not released a second time
+            expect(state).toEqual({ created: 1, released: 0 });
+        });
     });
 });

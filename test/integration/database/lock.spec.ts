@@ -95,6 +95,17 @@ describe.runIf(supportsDatabaseLock(driver))(`src/database/lock (${driver})`, ()
             .resolves.toEqual('b');
     });
 
+    it('should hold the lock for a data source', async () => {
+        const output = await withDatabaseLock(dataSource, 'data-source', async () => {
+            expect(await isFree('data-source')).toBe(false);
+
+            return 'done';
+        });
+
+        expect(output).toEqual('done');
+        expect(await isFree('data-source')).toBe(true);
+    });
+
     it('should release the lock when the callback throws', async () => {
         const a = await connect();
 
