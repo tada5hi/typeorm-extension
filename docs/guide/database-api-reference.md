@@ -158,8 +158,10 @@ declare function hasDatabase(
 ): Promise<boolean>;
 ```
 
-Check whether the database exists. Nothing of the schema or the migrations is read. A database which is missing or
-can not be connected to (also wrong credentials or an unreachable host) is reported as `false`. On mongodb, which
+Check whether the database exists. Nothing of the schema or the migrations is read, and nothing is created: a missing
+better-sqlite3 file is reported as `false` without opening it. A database which is missing or can not be connected to
+(also wrong credentials, an unreachable host, or an initialized data source whose server is gone) is reported as
+`false`. On mongodb, which
 creates a database lazily, it is `true` once the connection succeeds. Only resolving the data source (`alias`,
 discovery) can throw.
 

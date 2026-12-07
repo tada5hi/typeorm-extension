@@ -1,34 +1,36 @@
-import { isDatabaseNotFoundError } from '../../error/module';
 import { isMigrationPlanEmpty, planDatabaseMigrations } from '../../schema/migration';
 import { buildMigrationsTablePath, inspectDatabase } from './inspect';
 import type { DatabaseCheckContext, DatabaseCheckResult, DatabaseExistenceContext } from './types';
 
 /**
  * Check whether the database exists. It reads nothing of its schema
- * or migrations, and never throws for the state of the database:
- * one which is missing or can not be connected to is reported as false.
- * Resolving the data source (alias, discovery) can still throw.
+ * or migrations, creates nothing (a missing better-sqlite3 file stays
+ * missing), and never throws for the state of the database: one which
+ * is missing, can not be connected to or does not answer the probe
+ * is reported as false. Resolving the data source (alias, discovery)
+ * can still throw.
  *
  * @param context
  */
 export async function hasDatabase(context: DatabaseExistenceContext = {}) : Promise<boolean> {
     const inspection = await inspectDatabase(context, async (dataSource, queryRunner) => {
         // mongodb creates a database lazily, a connection is all there is to check.
-        if (dataSource.options.type !== 'mongodb') {
-            // cockroachdb connects to a missing database and fails on the first query.
-            try {
-                await queryRunner.hasTable(buildMigrationsTablePath(dataSource));
-            } catch (e) {
-                if (isDatabaseNotFoundError(e)) {
-                    throw e;
-                }
-
-                // any other answer comes from a database which exists.
-            }
+        if (dataSource.options.type === 'mongodb') {
+            return true;
         }
-    });
 
-    return inspection.exists;
+        // An initialized data source skips initialize(), so the probe is the connection check.
+        // cockroachdb connects to a missing database and fails on the first query.
+        try {
+            await queryRunner.hasTable(buildMigrationsTablePath(dataSource));
+
+            return true;
+        } catch {
+            return false;
+        }
+    }, { readOnly: true });
+
+    return inspection.exists && inspection.value;
 }
 
 /**

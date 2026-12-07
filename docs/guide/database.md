@@ -64,8 +64,9 @@ For every option, see [dropDatabase](./database-api-reference#dropdatabase).
 
 ## Check
 
-`hasDatabase` tells setup code whether the database exists. It reads nothing of the schema or the migrations, and a
-database which is missing or can not be connected to is reported as `false` rather than thrown.
+`hasDatabase` tells setup code whether the database exists. It reads nothing of the schema or the migrations and
+creates nothing (a missing better-sqlite3 file stays missing). A database which is missing or can not be connected to
+is reported as `false` rather than thrown.
 
 ```typescript
 import type { DataSourceOptions } from 'typeorm';

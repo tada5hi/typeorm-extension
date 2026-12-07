@@ -516,22 +516,41 @@ describe('src/database/methods/check', () => {
             expect(dataSource?.isInitialized).toBe(true);
         });
 
-        it('should report an existing database when the probe raises any other error', async () => {
-            const counter = await registerFailingProbe(new Error('permission denied'));
+        it('should report an initialized data source which can not reach its database as missing', async () => {
+            // initialize() is skipped for it, the probe is the only connection check
+            const counter = await registerFailingProbe(
+                Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:5432'), { code: 'ECONNREFUSED' }),
+            );
 
-            await expect(hasDatabase()).resolves.toBe(true);
+            await expect(hasDatabase()).resolves.toBe(false);
             expect(counter.release).toBe(1);
+            expect(dataSource?.isInitialized).toBe(true);
+        });
+
+        it('should not create a missing better-sqlite3 file', async () => {
+            fs.mkdirSync(path.dirname(databasePath), { recursive: true });
+
+            await expect(hasDatabase({ options: createFileDataSourceOptions() })).resolves.toBe(false);
+            expect(fs.existsSync(databasePath)).toBe(false);
+        });
+
+        it('should report an existing better-sqlite3 file', async () => {
+            await seedFile();
+
+            await expect(hasDatabase({ options: createFileDataSourceOptions() })).resolves.toBe(true);
         });
 
         it('should not initialize a registered uninitialized data source', async () => {
             fs.mkdirSync(path.dirname(databasePath), { recursive: true });
+
+            await seedFile();
 
             dataSource = createDataSource(createFileDataSourceOptions({ synchronize: true }));
             setDataSource(dataSource);
 
             await expect(hasDatabase()).resolves.toBe(true);
             expect(dataSource.isInitialized).toBe(false);
-            expect(await readTableNames()).toEqual([]);
+            expect(await readTableNames()).toEqual(['keep']);
         });
 
         it('should not plan migrations', async () => {

@@ -349,8 +349,8 @@ function, check out the documentation.
 #### Check
 
 Ask whether the database exists and whether its schema is current, without changing anything.
-`hasDatabase` answers only the first question, never throws for a missing or unreachable database and reads nothing
-of the schema:
+`hasDatabase` answers only the first question, never throws for a missing or unreachable database, reads nothing of
+the schema and creates nothing (a missing better-sqlite3 file stays missing):
 
 ```typescript
 import { hasDatabase } from 'typeorm-extension';
