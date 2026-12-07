@@ -143,3 +143,9 @@ export type DatabaseDialectRegistryEntry = {
         overrides: DatabaseDialectOverrides,
     ) => IDatabaseDialect,
 };
+
+export type ToolInvocation = {
+    file: string,
+    args: string[],
+    env: Record<string, string>,
+};

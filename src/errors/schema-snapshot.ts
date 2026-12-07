@@ -1,0 +1,60 @@
+import type { SchemaSnapshotDifference } from '../database/schema/snapshot/types';
+import { TypeormExtensionError } from './base';
+
+function buildMessage(differences: SchemaSnapshotDifference[]): string {
+    const lines = differences.map((difference) => {
+        const head = `${difference.kind} ${difference.name}: ${difference.type}`;
+
+        if (difference.type === 'changed') {
+            return `${head}\n  expected: ${difference.expected}\n  actual:   ${difference.actual}`;
+        }
+
+        return `${head}\n  ${difference.expected ?? difference.actual}`;
+    });
+
+    return [
+        `The schema snapshots differ (${differences.length} difference(s)):`,
+        ...lines,
+    ].join('\n');
+}
+
+/**
+ * @experimental The schema snapshot API may change in a minor release.
+ */
+export class SchemaSnapshotError extends TypeormExtensionError {
+    /**
+     * The differences between the expected and the actual snapshot.
+     */
+    readonly differences: SchemaSnapshotDifference[];
+
+    constructor(differences: SchemaSnapshotDifference[] = [], message?: string) {
+        super(message || buildMessage(differences));
+
+        this.differences = differences;
+    }
+
+    static differs(differences: SchemaSnapshotDifference[]) {
+        return new SchemaSnapshotError(differences);
+    }
+
+    /**
+     * An object kind the reader can not read: the snapshot is refused rather than
+     * returned without it.
+     */
+    static notReadable(kind: string, detail: string) {
+        return new SchemaSnapshotError(
+            [],
+            `The ${kind} objects of the schema can not be read (${detail}), so the snapshot would be incomplete.`,
+        );
+    }
+
+    /**
+     * The external dump tool failed or is not available.
+     */
+    static toolFailed(tool: string, detail: string) {
+        return new SchemaSnapshotError(
+            [],
+            `The tool ${tool} failed (${detail}), so the schema snapshot could not be read.`,
+        );
+    }
+}

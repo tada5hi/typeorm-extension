@@ -96,6 +96,13 @@ export function supportsMigrationBaseline(driver?: IntegrationDriver) : boolean 
 }
 
 /**
+ * Whether getSchemaSnapshot reads the driver. The others refuse it with a DriverError.
+ */
+export function supportsSchemaSnapshot(driver?: IntegrationDriver) : boolean {
+    return driver === 'postgres' || driver === 'cockroachdb' || driver === 'mysql' || driver === 'mariadb';
+}
+
+/**
  * Whether withLockedEntity can lock a row on the driver
  * (typeorm emits FOR UPDATE, or an UPDLOCK hint on mssql).
  */

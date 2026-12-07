@@ -43,7 +43,10 @@ Not every driver can do everything, so `test/data/typeorm/integration.ts` expose
 | `supportsRowLock` | mongodb | `withLockedEntity` refuses it with a `DriverError` (typeorm emits no row lock there) |
 | `supportsSearchSchema` | all but postgres/cockroachdb/mssql | no `driver.searchSchema` |
 | `supportsSearchPathOption` | all but postgres | no `search_path` option |
+| `supportsSchemaSnapshot` | all but postgres/cockroachdb/mysql/mariadb | no reader |
 | `supportsMigrationBaseline` | all but postgres/mysql/mariadb | the spec's table snapshot is verified there only |
+
+`PG_DUMP_COMMAND` (optional): the snapshot spec's `pg_dump`, split on spaces.
 
 ```bash
 docker run -d --name tex-pg -e POSTGRES_USER=test -e POSTGRES_PASSWORD=test -e POSTGRES_DB=test -p 55432:5432 postgres:18-alpine
@@ -58,6 +61,7 @@ npm run test:integration
 | `test/integration/database/drift.spec.ts`   | `getSchemaDrift` / `assertSchemaMatchesMetadata` against a real schema, including a deliberately diverged column |
 | `test/integration/database/schema.spec.ts`  | `renameIndex` / `renameForeignKey` / `changeColumnType` round-trips incl. idempotence and "drift appears → repair → drift gone"; that a column keeps its values and its foreign key across an alteration; nesting-safe `withForeignKeyChecksDisabled` |
 | `test/integration/database/methods.spec.ts` | `createDatabase` / `dropDatabase` / `checkDatabase` — the only coverage `src/database/adapters/**` gets, since it is excluded from the coverage gate |
+| `test/integration/database/snapshot.spec.ts` | `getSchemaSnapshot` (postgres, cockroachdb, mysql, mariadb): the A/B/C baseline recipe, a baseline missing a column, `ignoreTables`, a missing `pg_dump` |
 | `test/integration/database/migration-baseline.spec.ts` | the runner's baseline states on a real server (fresh, populated refused, adoption marker-only, unknown rows, resume), the caller-held lock, undo refusing the baseline |
 | `test/integration/database/lock.spec.ts`    | `withDatabaseLock` against a real server: a second session is refused while the lock is held and gets it once released, waiting with a timeout, release after a throwing callback, a failed release ending the session (a new session gets the lock), reentrant nested calls, per-database scope on mysql/mariadb, and the `DriverError` of an unsupported driver |
 | `test/integration/database/locked-entity.spec.ts` | `withLockedEntity` against a real server: two concurrent callers pass a status guard one at a time (the first is held inside `fn` by a deferred while the second starts; removing the lock makes both pass), a throw rolls back, a declining `fn` writes nothing, subscribers fire, a nested call locks a second row in the same transaction, an eager nullable relation (`LockOwner`) loads without breaking the locked read (a join would put `FOR UPDATE` in a derived table postgres refuses), `onLocked: 'nowait'` fails fast with an error `isDatabaseLockConflictError` recognizes (a `DriverError` on mssql), and the `DriverError` on mongodb. `test/unit/database/lock/entity.spec.ts` covers the rest on better-sqlite3 |

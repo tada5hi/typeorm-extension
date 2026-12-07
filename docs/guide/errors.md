@@ -123,3 +123,13 @@ See [readDatabaseErrorCode](./database-api-reference#readdatabaseerrorcode).
 The [migration runner](./migrations) refuses an inconsistent state with a `MigrationPlanError` before it runs a
 statement. Its `names` property lists the tables or migrations the refusal is about, and the message carries the
 `upgradeHint` of the baseline where an upgrade path is the fix.
+
+## Schema snapshot errors
+
+`SchemaSnapshotError` comes from the [schema snapshot](./migrations#checking-a-baseline), which is `@experimental`.
+
+- `differs`: `assertSchemaSnapshotsEqual` found differences. They are on the `differences` property, each with `kind` (lowercase on
+  every driver, such as `table` or `fk constraint`), `name`, `type` (`missing`, `extra` or `changed`) and the `expected` or `actual` definition.
+- `notReadable`: an object kind or output the reader can not read, such as the packages of a mariadb server or
+  `pg_dump` output it does not understand. The snapshot is refused instead of returned without it.
+- `toolFailed`: the external tool could not be started (for example `pg_dump` is missing) or exited with an error.

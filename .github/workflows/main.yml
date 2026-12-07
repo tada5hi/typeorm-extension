@@ -106,6 +106,8 @@ jobs:
                       password: test
                       database: test
                       health: "pg_isready -U test -d test"
+                      # the runner has no pg_dump of the server's major version
+                      pgDumpCommand: docker run --rm --network host -e PGPASSWORD postgres:18-alpine pg_dump
                     - driver: cockroachdb
                       image: cockroachdb/cockroach:v24.3.8
                       args: start-single-node --insecure
@@ -202,3 +204,4 @@ jobs:
                   TYPEORM_PASSWORD: ${{ matrix.password }}
                   TYPEORM_DATABASE: ${{ matrix.database }}
                   TYPEORM_SERVICE_NAME: ${{ matrix.database }}
+                  PG_DUMP_COMMAND: ${{ matrix.pgDumpCommand }}

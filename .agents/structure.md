@@ -33,12 +33,13 @@ typeorm-extension/
 │   │   │   ├── synchronize.ts  # synchronizeDatabaseSchema — run migrations or synchronize()
 │   │   │   ├── drift.ts        # getSchemaDrift / assertSchemaMatchesMetadata
 │   │   │   ├── alter/          # guarded renameIndex / renameForeignKey / changeColumnType / withForeignKeyChecksDisabled
-│   │   │   └── alter/statements.ts # PURE per-dialect DDL builders (+ dialect.ts — find/resolveSchemaDialect)
+│   │   │   ├── alter/statements.ts # PURE per-dialect DDL builders (+ dialect.ts — find/resolveSchemaDialect)
+│   │   │   └── snapshot/       # getSchemaSnapshot + compare/assert: one reader per driver
 │   │   ├── error/              # isDatabaseUniqueViolationError / isDatabaseForeignKeyViolationError / isDatabaseLockConflictError / readDatabaseErrorCode
 │   │   ├── lock/               # withDatabaseLock: named advisory lock over a QueryRunner (postgres, mysql, mariadb); entity.ts: withLockedEntity row lock + isRowLockSupported
 │   │   └── utils/              # context builders, migration helpers
 │   ├── env/                    # `useEnv()` — read TYPEORM_* / DB_* env vars (via envix)
-│   ├── errors/                 # TypeormExtensionError + DriverError + OptionsError + SchemaDriftError + SchemaAlterationError + DatabaseLockError + EntityMetadataError + EntityRelationLookupError (one class per file)
+│   ├── errors/                 # TypeormExtensionError + DriverError + OptionsError + SchemaDriftError + SchemaSnapshotError + SchemaAlterationError + DatabaseLockError + EntityMetadataError + EntityRelationLookupError (one class per file)
 │   ├── helpers/                # Entity runtime helpers
 │   │   └── entity/             # name, metadata, property-names, join-column validation, uniqueness
 │   ├── runtime/                # Process-global state registry (internal, not in the public barrel)
