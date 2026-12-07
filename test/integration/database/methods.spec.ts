@@ -7,7 +7,12 @@ import {
     expect,
     it,
 } from 'vitest';
-import { checkDatabase, createDatabase, dropDatabase } from '../../../src';
+import {
+    checkDatabase,
+    createDatabase,
+    dropDatabase,
+    hasDatabase,
+} from '../../../src';
 import { Role } from '../../data/entity/role';
 import { User } from '../../data/entity/user';
 import {
@@ -60,15 +65,19 @@ describe.runIf(driver && supportsDatabaseDrop(driver))(`src/database/methods (${
             exists: true,
             schema: true,
         });
+        expect(await hasDatabase({ options })).toBe(true);
 
         await dropDatabase({
             options,
             ifExist: true,
         });
 
-        if (supportsDatabaseExistenceCheck(driver)) {
-            expect(await checkDatabase({ options })).toMatchObject({ exists: false });
+        if (!supportsDatabaseExistenceCheck(driver)) {
+            return;
         }
+
+        expect(await checkDatabase({ options })).toMatchObject({ exists: false });
+        expect(await hasDatabase({ options })).toBe(false);
     });
 
     it('should be idempotent', async () => {

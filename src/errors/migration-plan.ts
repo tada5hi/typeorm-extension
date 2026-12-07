@@ -99,6 +99,17 @@ export class MigrationPlanError extends TypeormExtensionError {
         );
     }
 
+    static legacyBaselineMissing(name: string, hint?: string) {
+        return new MigrationPlanError(
+            withHint(
+                `The database never recorded the earlier baseline migration ${name}, ` +
+                'which the legacy migrations of this release start from.',
+                hint,
+            ),
+            [name],
+        );
+    }
+
     static baselineIrreversible(name: string) {
         return new MigrationPlanError(
             `The baseline migration ${name} can not be reverted.`,

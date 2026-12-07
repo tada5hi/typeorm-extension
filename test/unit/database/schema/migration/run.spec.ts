@@ -670,7 +670,8 @@ describe('src/database/schema/migration/run with a second baseline', () => {
         const error = await runDatabaseMigrations(dataSourceOf(file, SECOND)).catch((e) => e);
 
         expect(error).toBeInstanceOf(MigrationPlanError);
-        expect(error.message).toEqual(MigrationPlanError.legacyMissing('Baseline1700000000003', SECOND_HINT).message);
+        expect(error.message).toEqual(MigrationPlanError.legacyBaselineMissing('Baseline1700000000003', SECOND_HINT).message);
+        expect(error.message).not.toContain('no longer carries');
 
         for (const up of ups) {
             expect(up).not.toHaveBeenCalled();

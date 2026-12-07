@@ -26,7 +26,17 @@ describe('src/database/schema/migration/tables', () => {
     it('should scope mssql and oracle', () => {
         expect(buildUserTablesStatement('mssql')?.sql).toContain('SCHEMA_NAME()');
         expect(buildUserTablesStatement('mssql', 'app')?.parameters).toEqual(['app']);
-        expect(buildUserTablesStatement('oracle')?.sql).toContain('user_tables');
+    });
+
+    it('should scope oracle to the connecting user or the configured schema, without the recycle bin', () => {
+        expect(buildUserTablesStatement('oracle')).toEqual({
+            sql: expect.stringMatching(/FROM user_tables WHERE dropped = 'NO'$/),
+            parameters: [],
+        });
+        expect(buildUserTablesStatement('oracle', 'APP')).toEqual({
+            sql: expect.stringMatching(/FROM all_tables WHERE owner = :0 AND dropped = 'NO'$/),
+            parameters: ['APP'],
+        });
     });
 
     it('should have no statement for other drivers', () => {

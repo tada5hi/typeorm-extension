@@ -150,6 +150,32 @@ The function returns a promise with the query result of the underlying database 
 **References**
 - [DatabaseDropContext](#databasedropcontext)
 
+## `hasDatabase`
+
+```ts
+declare function hasDatabase(
+    context?: DatabaseExistenceContext
+): Promise<boolean>;
+```
+
+Check whether the database exists. Nothing of the schema or the migrations is read, and nothing is created: a missing
+better-sqlite3 file is reported as `false` without opening it. A database which is missing or can not be connected to
+(also wrong credentials, an unreachable host, or an initialized data source whose server is gone) is reported as
+`false`. On mongodb, which
+creates a database lazily, it is `true` once the connection succeeds. Only resolving the data source (`alias`,
+discovery) can throw.
+
+```typescript
+import { createDatabase, hasDatabase } from 'typeorm-extension';
+
+if (!await hasDatabase({ options })) {
+    await createDatabase({ options });
+}
+```
+
+**References**
+- [DatabaseExistenceContext](#databasecheckcontext)
+
 ## `checkDatabase`
 
 ```ts
@@ -159,6 +185,8 @@ declare function checkDatabase(
 ```
 
 Check whether the database exists and whether its schema is up to date. The schema is never synchronized, migrated or dropped.
+With migrations configured, a database state the migration runner refuses throws its `MigrationPlanError`; use
+[hasDatabase](#hasdatabase) to only check whether the database exists.
 
 **Example: DataSourceOptions**
 
@@ -774,7 +802,7 @@ export type DatabaseDropContext = DatabaseBaseContext & {
 ```typescript
 import { DataSource, DataSourceOptions } from 'typeorm';
 
-export type DatabaseCheckContext = {
+export type DatabaseExistenceContext = {
     /**
      * Options for finding the typeorm DataSource.
      *
@@ -814,6 +842,17 @@ export type DatabaseCheckContext = {
      */
     dataSource?: DataSource
 };
+
+export type DatabaseCheckContext = DatabaseExistenceContext & {
+    /**
+     * Tables which do not count as user tables when a baseline
+     * migration needs an empty schema (e.g. owned by another data
+     * source sharing the database). Passed on to the migration planner.
+     *
+     * default: []
+     */
+    ignoreTables?: string[]
+};
 ```
 
 ## DatabaseCheckResult
@@ -830,12 +869,17 @@ export type DatabaseCheckResult = {
 
     /**
      * Indicates whether the database's schema
-     * is up-to-date.
+     * is up-to-date. With migrations, false while
+     * the migration runner has anything left to do,
+     * including recording an adopted baseline.
      */
     schema: boolean,
 
     /**
-     * Array of un applied migrations.
+     * Array of un applied migrations, as the migration
+     * runner plans them: legacy migrations first, then
+     * the pending ones. A baseline to adopt is not listed.
+     * A state the runner refuses throws its MigrationPlanError.
      */
     migrationsPending: Migration[]
 };

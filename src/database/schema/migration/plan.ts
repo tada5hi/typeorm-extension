@@ -112,7 +112,7 @@ export async function planDatabaseMigrations(
         }
 
         if (missingBaselines.length > 0) {
-            throw MigrationPlanError.legacyMissing(missingBaselines[0]!.name, source.upgradeHint);
+            throw MigrationPlanError.legacyBaselineMissing(missingBaselines[0]!.name, source.upgradeHint);
         }
 
         return {

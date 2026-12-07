@@ -64,20 +64,32 @@ For every option, see [dropDatabase](./database-api-reference#dropdatabase).
 
 ## Check
 
-`checkDatabase` tells setup code whether the database exists and whether its schema is current.
-It never synchronizes, migrates or drops the schema.
+`hasDatabase` tells setup code whether the database exists. It reads nothing of the schema or the migrations and
+creates nothing (a missing better-sqlite3 file stays missing). A database which is missing or can not be connected to
+is reported as `false` rather than thrown.
 
 ```typescript
 import type { DataSourceOptions } from 'typeorm';
-import { checkDatabase, createDatabase } from 'typeorm-extension';
+import { createDatabase, hasDatabase } from 'typeorm-extension';
 
 declare const options: DataSourceOptions;
 
-const check = await checkDatabase({ options });
-
-if (!check.exists) {
+if (!await hasDatabase({ options })) {
     await createDatabase({ options });
 }
+```
+
+`checkDatabase` also tells whether the schema is current. It never synchronizes, migrates or drops the schema. With
+migrations configured it plans them like the [migration runner](./migrations), and throws the runner's
+`MigrationPlanError` for a database state the runner refuses. Use `hasDatabase` when only existence matters.
+
+```typescript
+import type { DataSourceOptions } from 'typeorm';
+import { checkDatabase } from 'typeorm-extension';
+
+declare const options: DataSourceOptions;
+
+const { exists, schema, migrationsPending } = await checkDatabase({ options });
 ```
 
 The result has three fields:
@@ -85,10 +97,13 @@ The result has three fields:
 - `exists`: whether the database exists. A missing database is reported as `false`, on cockroachdb as well.
   Any failure to connect (also wrong credentials or an unreachable host) is reported as `false`. On better-sqlite3,
   connecting creates a missing database file, so `exists` is `true` there.
-- `schema`: whether the schema is up to date. With migrations configured, this is `true` when none are pending.
+- `schema`: whether the schema is up to date. With migrations configured, this is `true` when the
+  [migration runner](./migrations) has nothing left to do, so it is `false` while a baseline is still to be adopted.
   Without migrations, a database which already has a migrations table counts as up to date only when no entities are
   defined. Otherwise the entity tables are compared against the entity metadata.
-- `migrationsPending`: the migrations which have not run yet.
+- `migrationsPending`: the migrations the runner would run, missing legacy migrations first. A baseline the runner
+  adopts is not listed.
+  Pass the runner's `ignoreTables` to `checkDatabase` as well, so tables of another data source do not count.
 
 Where the data source comes from:
 
@@ -100,7 +115,8 @@ Where the data source comes from:
 - A copy, like any data source the check builds itself, never synchronizes, runs migrations or drops the schema,
   and on postgres it installs no extensions.
 
-For details, see [checkDatabase](./database-api-reference#checkdatabase).
+For details, see [hasDatabase](./database-api-reference#hasdatabase) and
+[checkDatabase](./database-api-reference#checkdatabase).
 
 ::: warning NOTE
 mongodb has no schema to compare. Without migrations configured, `schema` is always `true` there, and `exists` is

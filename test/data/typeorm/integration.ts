@@ -152,6 +152,14 @@ export function supportsSearchSchema(driver?: IntegrationDriver) : boolean {
 }
 
 /**
+ * Whether the spec can create a second schema for the `schema` data source
+ * option to point at (oracle: a second user). Only verified for these two.
+ */
+export function supportsSchemaOwnerOption(driver?: IntegrationDriver) : boolean {
+    return driver === 'postgres' || driver === 'oracle';
+}
+
+/**
  * Whether a data source can point unqualified names at another schema
  * through a connection option (postgres: -c search_path=...).
  */
