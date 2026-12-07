@@ -190,9 +190,21 @@ function readJoinValues(
     return output;
 }
 
-function identify(metadata: EntityMetadata, row: ObjectLiteral) : string {
+/**
+ * The primary key of a row as a string, undefined if a value is missing
+ * (a parent given by the referenced columns only).
+ */
+function identify(metadata: EntityMetadata, row: ObjectLiteral) : string | undefined {
+    const values = metadata.primaryColumns.map((column) => column.getEntityValue(row));
+
+    const isIncomplete = values.some((value) => typeof value === 'undefined');
+
+    if (isIncomplete) {
+        return undefined;
+    }
+
     return JSON.stringify(
-        metadata.primaryColumns.map((column) => column.getEntityValue(row)),
+        values,
         (_key, value) => (typeof value === 'bigint' ? value.toString() : value),
     );
 }
@@ -201,8 +213,8 @@ class EntityDependentsRemover {
     protected removed = new Map<EntityMetadata, Set<string>>();
 
     /**
-     * Rows whose dependents are being removed (the parent and the rows of
-     * the chunks in progress), so cyclic data does not recurse forever.
+     * The rows whose dependents are being removed: the path from the parent
+     * down to the current row. Reading one of them again is a cycle.
      */
     protected visiting = new Map<EntityMetadata, Set<string>>();
 
@@ -227,22 +239,36 @@ class EntityDependentsRemover {
     }
 
     async execute(metadata: EntityMetadata, parent: ObjectLiteral) : Promise<number> {
-        this.useKeys(this.visiting, metadata).add(identify(metadata, parent));
-
-        await this.removeDependentsOf(metadata, parent);
+        await this.removeDependentsOf(metadata, parent, identify(metadata, parent));
 
         return this.count;
     }
 
-    protected async removeDependentsOf(metadata: EntityMetadata, parent: ObjectLiteral) : Promise<void> {
+    protected async removeDependentsOf(
+        metadata: EntityMetadata,
+        parent: ObjectLiteral,
+        key: string | undefined,
+    ) : Promise<void> {
         const edges = this.graph.get(metadata) || [];
 
         // read every value first, so a parent missing one removes nothing
         const plans = edges.map((edge) => ({ edge, values: readJoinValues(metadata, parent, edge) }));
 
-        for (const { edge, values } of plans) {
-            if (values) {
-                await this.removeEdge(edge, values);
+        const visiting = this.useKeys(this.visiting, metadata);
+
+        if (typeof key !== 'undefined') {
+            visiting.add(key);
+        }
+
+        try {
+            for (const { edge, values } of plans) {
+                if (values) {
+                    await this.removeEdge(edge, values);
+                }
+            }
+        } finally {
+            if (typeof key !== 'undefined') {
+                visiting.delete(key);
             }
         }
     }
@@ -265,19 +291,42 @@ class EntityDependentsRemover {
                 }
             }
 
-            edge.relation.joinColumns.forEach((joinColumn, index) => {
-                qb.andWhere(
-                    `${qb.escape(ALIAS)}.${qb.escape(joinColumn.databaseName)} = :value${index}`,
-                    { [`value${index}`]: values[index] },
-                );
+            const conditions = edge.relation.joinColumns.map((joinColumn, index) => {
+                qb.setParameter(`value${index}`, values[index]);
+
+                const referenced = `${qb.escape(ALIAS)}.${qb.escape(joinColumn.referencedColumn!.databaseName)}`;
+
+                return {
+                    join: `${qb.escape(ALIAS)}.${qb.escape(joinColumn.databaseName)} = :value${index}`,
+                    other: `${referenced} <> :value${index} OR ${referenced} IS NULL`,
+                };
             });
+
+            for (const condition of conditions) {
+                qb.andWhere(condition.join);
+            }
+
+            if (edge.relation.inverseEntityMetadata === edge.metadata) {
+                // a row referencing itself is not its own dependent: the
+                // referenced columns are unique, so only the parent matches
+                // all of them (NULL never does)
+                qb.andWhere(`(${conditions.map((condition) => condition.other).join(' OR ')})`);
+            }
 
             for (const column of edge.metadata.primaryColumns) {
                 qb.addOrderBy(`${ALIAS}.${column.propertyPath}`, 'ASC');
             }
 
             const rows = await qb.limit(this.chunkSize).getMany();
-            const keys = rows.map((row) => identify(edge.metadata, row));
+            const keys = rows.map((row) => identify(edge.metadata, row) as string);
+
+            // a row still being walked further up: removing this chunk would
+            // take it along through the database cascade, unobserved
+            const isCycle = keys.some((key) => visiting.has(key));
+
+            if (isCycle) {
+                throw DriverError.entityDependentsCycle(edge.metadata.name);
+            }
 
             // a row removed before is still there: reading again would not end.
             // Loop protection only, a last short chunk is not read again.
@@ -287,37 +336,23 @@ class EntityDependentsRemover {
                 throw DriverError.entityDependentsNotRemoved(edge.metadata.name);
             }
 
-            // a row whose dependents are being removed further up (cyclic
-            // data) is removed there
-            const pending = rows.filter((_row, index) => !visiting.has(keys[index]));
-
-            if (pending.length === 0) {
-                break;
-            }
-
-            const pendingKeys = pending.map((row) => identify(edge.metadata, row));
-
             if (hasDependents) {
-                for (const [index, row] of pending.entries()) {
+                for (const [index, row] of rows.entries()) {
                     // removed meanwhile as a dependent of a row before it
-                    if (!removed.has(pendingKeys[index])) {
-                        visiting.add(pendingKeys[index]);
-                        await this.removeDependentsOf(edge.metadata, row);
+                    if (!removed.has(keys[index])) {
+                        await this.removeDependentsOf(edge.metadata, row, keys[index]);
                     }
                 }
             }
 
-            const items = pending.filter((_row, index) => !removed.has(pendingKeys[index]));
+            const items = rows.filter((_row, index) => !removed.has(keys[index]));
 
             if (items.length > 0) {
                 await repository.remove(items);
                 this.count += items.length;
             }
 
-            pendingKeys.forEach((key) => {
-                visiting.delete(key);
-                removed.add(key);
-            });
+            keys.forEach((key) => removed.add(key));
 
             if (rows.length < this.chunkSize) {
                 break;
@@ -327,10 +362,13 @@ class EntityDependentsRemover {
 }
 
 /**
- * Remove, through the repository, every row a database ON DELETE CASCADE
- * would remove along with the parent, so beforeRemove / afterRemove
- * subscribers fire for each. A row's own dependents go before the row.
- * The caller removes the parent afterwards.
+ * Remove, through the repository, the rows a database ON DELETE CASCADE
+ * would remove along with the parent, so beforeRemove / afterRemove hooks
+ * fire for each. By default only entities whose removal is observed are
+ * walked (an entity listener or a subscriber with a remove hook, directly
+ * or through a dependent); a filter replaces that default. The database
+ * cascade takes the rest. A row's own dependents go before the row. The
+ * caller removes the parent afterwards.
  *
  * @experimental
  * @param manager The manager to read and remove through.

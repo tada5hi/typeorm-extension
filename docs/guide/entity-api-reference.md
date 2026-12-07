@@ -222,8 +222,9 @@ A database `ON DELETE CASCADE` fires no TypeORM subscriber. An application whose
 subscribers do work on every write (an audit log, realtime messages, cache
 invalidation) never hears about the rows a cascade takes along. This helper
 removes those rows through the repository first, so `beforeRemove` and
-`afterRemove` fire for each, and returns how many it removed. The caller then
-removes the parent itself.
+`afterRemove` fire for each, and returns how many it removed. Rows the
+helper does not select (see below) are left to the database cascade. The
+caller then removes the parent itself.
 
 ```typescript
 import { removeEntityDependents } from 'typeorm-extension';
@@ -246,9 +247,12 @@ await manager.remove(role);
   extends. Without one the database cascade does the same job faster. A
   `filter` replaces this default: walking continues only through the
   relations it accepts.
-- Cyclic data (a row referencing itself, or rows referencing each other) is
-  removed once per row; within a cycle a row can not go after all of its
-  dependents.
+- A row referencing itself is not its own dependent. A row reached twice is
+  removed once.
+- Rows referencing each other in a cycle throw a `DriverError` when the walk
+  reaches one of them again: removing any of them would take the others
+  along through the database cascade, unobserved. Rows removed before stay
+  removed unless the call rides the caller's transaction.
 - The dependent graph is read from the manager's data source on every call.
 
 **The parent**

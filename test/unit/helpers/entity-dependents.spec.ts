@@ -133,6 +133,26 @@ class CascadeHiddenLeaf {
     hidden?: CascadeHidden;
 }
 
+@Entity({ name: 'cascade_coded' })
+class CascadeCoded {
+    @PrimaryGeneratedColumn()
+    id: number;
+
+    @Column({
+        type: 'varchar', 
+        unique: true, 
+        nullable: true, 
+    })
+    code: string | null;
+
+    @Column({ type: 'varchar', nullable: true })
+    parentCode: string | null;
+
+    @ManyToOne(() => CascadeCoded, { onDelete: 'CASCADE', nullable: true })
+    @JoinColumn({ name: 'parentCode', referencedColumnName: 'code' })
+    parent?: CascadeCoded | null;
+}
+
 @Entity({ name: 'cascade_listened' })
 class CascadeListened {
     @PrimaryGeneratedColumn()
@@ -450,17 +470,104 @@ describe('src/helpers/entity/dependents', () => {
         expect(await nodes.countBy({ id: parent.id })).toEqual(1);
     });
 
-    it('should remove rows referencing each other in a cycle once each', async () => {
+    it('should read past a parent which references itself in chunks', async () => {
+        const { dataSource: ds, root } = await setup();
+        const nodes = ds.getRepository(CascadeNode);
+        const [parent, child] = await nodes.find({ order: { id: 'ASC' } });
+        const sibling = await nodes.save(nodes.create({ rootId: root.id, parentId: parent.id }));
+
+        await nodes.update({ id: parent.id }, { parentId: parent.id });
+
+        const removed = await removeEntityDependents(ds.manager, CascadeNode, parent, {
+            includeSelfReferences: true,
+            chunkSize: 1,
+        });
+
+        expect(removed).toEqual(2);
+        expect(records.map((record) => record.id)).toEqual([
+            JSON.stringify(child.id),
+            JSON.stringify(sibling.id),
+        ]);
+        expect(await nodes.countBy({ id: parent.id })).toEqual(1);
+    });
+
+    it('should not remove a parent given by a unique column which references itself', async () => {
+        const { dataSource: ds } = await setup(undefined, [CascadeCoded]);
+        const coded = ds.getRepository(CascadeCoded);
+
+        await coded.save(coded.create({ code: 'p', parentCode: null }));
+        await coded.update({ code: 'p' }, { parentCode: 'p' });
+        await coded.save(coded.create({ code: 'c', parentCode: 'p' }));
+        await coded.save(coded.create({ code: null, parentCode: 'p' }));
+        records.length = 0;
+
+        const removed = await removeEntityDependents(ds.manager, CascadeCoded, { code: 'p' }, { includeSelfReferences: true });
+
+        expect(removed).toEqual(2);
+        expect(records.map((record) => record.entity.code)).toEqual(['c', null]);
+        expect(await coded.countBy({ code: 'p' })).toEqual(1);
+    });
+
+    it('should refuse a cycle through a parent given by a unique column', async () => {
+        const { dataSource: ds } = await setup(undefined, [CascadeCoded]);
+        const coded = ds.getRepository(CascadeCoded);
+
+        await coded.save(coded.create({ code: 'a', parentCode: null }));
+        await coded.save(coded.create({ code: 'b', parentCode: 'a' }));
+        await coded.update({ code: 'a' }, { parentCode: 'b' });
+        records.length = 0;
+
+        await expect(removeEntityDependents(ds.manager, CascadeCoded, { code: 'a' }, { includeSelfReferences: true }))
+            .rejects.toThrow(DriverError);
+        expect(records).toHaveLength(0);
+        expect(await coded.count()).toEqual(2);
+    });
+
+    it('should refuse rows referencing each other in a cycle', async () => {
         const { dataSource: ds, root } = await setup();
         const nodes = ds.getRepository(CascadeNode);
         const [first, second] = await nodes.find({ order: { id: 'ASC' } });
 
         await nodes.update({ id: first.id }, { parentId: second.id });
 
+        await expect(removeEntityDependents(ds.manager, CascadeRoot, root, { includeSelfReferences: true }))
+            .rejects.toThrow(DriverError);
+        expect(await nodes.count()).toEqual(2);
+    });
+
+    it('should refuse a cycle through the parent before removing it', async () => {
+        const { dataSource: ds } = await setup();
+        const nodes = ds.getRepository(CascadeNode);
+        const [first, second] = await nodes.find({ order: { id: 'ASC' } });
+
+        await nodes.update({ id: first.id }, { parentId: second.id });
+
+        await expect(removeEntityDependents(ds.manager, CascadeNode, first, { includeSelfReferences: true }))
+            .rejects.toThrow(DriverError);
+        await expect(removeEntityDependents(ds.manager, CascadeNode, { id: first.id }, { includeSelfReferences: true }))
+            .rejects.toThrow(DriverError);
+        expect(records).toHaveLength(0);
+        expect(await nodes.count()).toEqual(2);
+    });
+
+    it('should remove a row reached twice once', async () => {
+        const { dataSource: ds, root } = await setup();
+        const nodes = ds.getRepository(CascadeNode);
+        const [first, second] = await nodes.find({ order: { id: 'ASC' } });
+        const third = await nodes.save(nodes.create({ rootId: root.id, parentId: second.id }));
+
+        // first is reached from the root and from third
+        await nodes.update({ id: first.id }, { parentId: third.id });
+        await nodes.update({ id: second.id }, { parentId: null });
+
         const removed = await removeEntityDependents(ds.manager, CascadeRoot, root, { includeSelfReferences: true });
 
-        expect(removed).toEqual(ROOT_DEPENDENTS.length);
-        expect(records.filter((record) => record.name === 'CascadeNode')).toHaveLength(2);
+        expect(removed).toEqual(ROOT_DEPENDENTS.length + 1);
+        expect(records.filter((record) => record.name === 'CascadeNode').map((record) => record.id)).toEqual([
+            JSON.stringify(first.id),
+            JSON.stringify(third.id),
+            JSON.stringify(second.id),
+        ]);
         expect(await nodes.count()).toEqual(0);
     });
 

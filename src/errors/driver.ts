@@ -46,6 +46,13 @@ export class DriverError extends TypeormExtensionError {
         );
     }
 
+    static entityDependentsCycle(entity: string) {
+        return new DriverError(
+            `Rows of ${entity} reference each other in a cycle: removing one would take ` +
+            'the others along through the database cascade, unobserved.',
+        );
+    }
+
     static connectionClosed() {
         return new DriverError('The database connection has already been closed.');
     }
