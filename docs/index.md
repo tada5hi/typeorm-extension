@@ -38,16 +38,11 @@ hero:
         });
         await dataSource.initialize();
 
-        const queryRunner = dataSource.createQueryRunner();
-        try {
-            await withDatabaseLock(queryRunner, 'migrations', async () => {
-                await dataSource.runMigrations();
-                await assertSchemaMatchesMetadata(dataSource);
-                await runSeeders(dataSource, { seedTracking: true });
-            });
-        } finally {
-            await queryRunner.release();
-        }
+        await withDatabaseLock(dataSource, 'migrations', async () => {
+            await dataSource.runMigrations();
+            await assertSchemaMatchesMetadata(dataSource);
+            await runSeeders(dataSource, { seedTracking: true });
+        });
 drivers:
     label: 'Drivers'
     items:
@@ -78,7 +73,7 @@ features:
           link: '/guide/schema#repair-migrations'
         - title: 'Locks'
           text: 'A named advisory lock for one replica at a time, and a row read with a write lock inside a transaction.'
-          code: "withDatabaseLock(queryRunner, 'migrations', fn)"
+          code: "withDatabaseLock(dataSource, 'migrations', fn)"
           link: '/guide/locks'
         - title: 'Error classification'
           text: 'Recognize a unique or foreign key violation and a lock conflict, whichever driver raised it.'

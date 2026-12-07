@@ -91,14 +91,9 @@ import { User } from '../src/entities/user';
 
 declare const dataSource: DataSource;
 
-const queryRunner = dataSource.createQueryRunner();
-try {
-    await withDatabaseLock(queryRunner, 'migrations', async () => {
-        // ...
-    }, { strict: false });
-} finally {
-    await queryRunner.release();
-}
+await withDatabaseLock(dataSource, 'migrations', async () => {
+    // ...
+}, { strict: false });
 
 await withLockedEntity(dataSource, User, { id: 1 }, async (user, manager) => {
     user.email = 'b@example.com';
