@@ -87,21 +87,19 @@ export async function withMigrationRunner<T>(
         return fn(options.queryRunner);
     }
 
-    const queryRunner = dataSource.createQueryRunner();
+    if (options.lock === false) {
+        const queryRunner = dataSource.createQueryRunner();
 
-    try {
-        const run = () => fn(queryRunner);
-
-        if (options.lock === false) {
-            return await run();
+        try {
+            return await fn(queryRunner);
+        } finally {
+            await queryRunner.release();
         }
-
-        const name = options.lock ?? MIGRATION_LOCK_NAME;
-
-        dataSource.logger.logSchemaBuild(`Waiting for the database lock ${name}.`);
-
-        return await withDatabaseLock(queryRunner, name, run, { strict: false });
-    } finally {
-        await queryRunner.release();
     }
+
+    const name = options.lock ?? MIGRATION_LOCK_NAME;
+
+    dataSource.logger.logSchemaBuild(`Waiting for the database lock ${name}.`);
+
+    return withDatabaseLock(dataSource, name, fn, { strict: false });
 }

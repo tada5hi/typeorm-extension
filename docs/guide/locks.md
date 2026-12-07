@@ -19,9 +19,10 @@ await withDatabaseLock(dataSource, 'migrations', () => dataSource.runMigrations(
 
 - Keep `migrationsRun` off in the data source options. `initialize()` would run the migrations before the lock is
   taken. Run them inside the callback instead.
-- The lock belongs to a session. Given a data source, the helper creates a query runner for the call and releases it
-  afterwards. The callback's own queries (like `runMigrations()`) use another connection, so the pool needs at least
-  two. On a driver without a lock no query runner is created.
+- The lock belongs to a session. Given a data source, the helper creates a query runner for the call, hands it to the
+  callback and releases it afterwards (also on a driver without a lock, if not `strict`). Queries run on that query
+  runner belong to the locked session. Queries the callback runs through the data source (like `runMigrations()`)
+  use another connection, so the pool then needs at least two. Do not release the query runner in the callback.
 - To hold the lock on a session of your own, pass a `QueryRunner` instead. Keep it for the whole call and release it
   afterwards:
 

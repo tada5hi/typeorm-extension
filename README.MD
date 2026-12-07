@@ -494,8 +494,9 @@ import { withDatabaseLock } from 'typeorm-extension';
 await withDatabaseLock(dataSource, 'migrations', () => dataSource.runMigrations());
 ```
 
-Given a data source, the lock is held by a query runner created for the call and released afterwards, so `fn`'s own
-queries need a second connection in the pool. Pass a `QueryRunner` instead to hold the lock on a session of your own.
+`fn` receives the query runner holding the lock: queries run on it belong to the locked session. Given a data source,
+that query runner is created for the call and released afterwards, so queries `fn` runs through the data source need a
+second connection in the pool. Pass a `QueryRunner` instead to hold the lock on a session of your own.
 The lock is released afterwards, also when `fn` throws, and a transaction `fn` leaves open is rolled back first.
 Nested calls with the same name on the same query runner do not block. If the release itself fails, the session is
 ended instead of going back to the pool, which frees the lock; the query runner can not be used any further then.

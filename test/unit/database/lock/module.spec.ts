@@ -41,7 +41,8 @@ describe('src/database/lock', () => {
             respond: () => [{ acquired: true }],
         });
 
-        const output = await withDatabaseLock(queryRunner, 'migrations', async () => {
+        const output = await withDatabaseLock(queryRunner, 'migrations', async (received) => {
+            expect(received).toBe(queryRunner);
             expect(queryRunner.queries).toHaveLength(1);
 
             return 'done';
@@ -320,7 +321,11 @@ describe('src/database/lock', () => {
     it('should run the callback without a lock on an unsupported driver if not strict', async () => {
         const queryRunner = createFakeQueryRunner({ type: 'better-sqlite3' });
 
-        const output = await withDatabaseLock(queryRunner, 'migrations', async () => 'done', { strict: false });
+        const output = await withDatabaseLock(queryRunner, 'migrations', async (received) => {
+            expect(received).toBe(queryRunner);
+
+            return 'done';
+        }, { strict: false });
 
         expect(output).toEqual('done');
         expect(queryRunner.queries).toHaveLength(0);
@@ -360,14 +365,24 @@ describe('src/database/lock', () => {
             };
         }
 
-        it('should run the callback without creating a query runner on an unsupported driver if not strict', async () => {
+        it('should hand a created query runner to the callback on an unsupported driver if not strict', async () => {
             const dataSource = createDataSource();
             const spy = vi.spyOn(dataSource, 'createQueryRunner');
 
-            const output = await withDatabaseLock(dataSource, 'migrations', async () => 'done', { strict: false });
+            try {
+                await dataSource.initialize();
 
-            expect(output).toEqual('done');
-            expect(spy).not.toHaveBeenCalled();
+                const output = await withDatabaseLock(dataSource, 'migrations', async (queryRunner) => {
+                    expect(queryRunner).toBe(spy.mock.results[0].value);
+
+                    return queryRunner.query('SELECT 1 AS "value"');
+                }, { strict: false });
+
+                expect(output).toEqual([{ value: 1 }]);
+                expect(spy).toHaveBeenCalledTimes(1);
+            } finally {
+                await dataSource.destroy();
+            }
         });
 
         it('should refuse a data source on an unsupported driver', async () => {
@@ -389,7 +404,8 @@ describe('src/database/lock', () => {
                 respond: () => [{ acquired: true }],
             });
 
-            const output = await withDatabaseLock(dataSource, 'migrations', async () => {
+            const output = await withDatabaseLock(dataSource, 'migrations', async (received) => {
+                expect(received).toBe(queryRunner);
                 expect(queryRunner.queries).toHaveLength(1);
                 expect(state.released).toEqual(0);
 
