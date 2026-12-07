@@ -91,6 +91,7 @@ The result has three fields:
   defined. Otherwise the entity tables are compared against the entity metadata.
 - `migrationsPending`: the migrations the runner would run, missing legacy migrations first. A baseline the runner
   adopts is not listed. A database state the runner refuses makes `checkDatabase` throw that `MigrationPlanError`.
+  Pass the runner's `ignoreTables` to `checkDatabase` as well, so tables of another data source do not count.
 
 Where the data source comes from:
 

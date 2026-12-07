@@ -443,6 +443,24 @@ describe('src/database/methods/check', () => {
             });
         });
 
+        it('should not count a table listed in ignoreTables', async () => {
+            fs.mkdirSync(path.dirname(databasePath), { recursive: true });
+
+            await inspectFile(async (inspector) => {
+                await inspector.query('CREATE TABLE foreign_table (id integer)');
+            });
+
+            await expect(checkDatabase({ options: migrationOptions(CURRENT) }))
+                .rejects.toBeInstanceOf(MigrationPlanError);
+
+            const result = await checkDatabase({
+                options: migrationOptions(CURRENT),
+                ignoreTables: ['foreign_table'],
+            });
+
+            expect(names(result.migrationsPending)).toEqual(['Baseline1700000000003', 'AddWidgetSize1700000000004']);
+        });
+
         it('should throw the refusal of the runner', async () => {
             await runFile(LEGACY);
 

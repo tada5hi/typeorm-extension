@@ -88,7 +88,10 @@ export async function checkDatabase(context: DatabaseCheckContext = {}) : Promis
             dataSource.migrations.length > 0
         ) {
             // the runner's plan: a baseline to adopt is not pending, a refused state throws.
-            const plan = await planDatabaseMigrations(dataSource, { queryRunner });
+            const plan = await planDatabaseMigrations(dataSource, {
+                queryRunner,
+                ignoreTables: context.ignoreTables,
+            });
 
             result.migrationsPending = [...plan.legacy, ...plan.pending];
 
