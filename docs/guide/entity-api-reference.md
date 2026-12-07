@@ -278,7 +278,9 @@ cycle across entities): there each row is walked on its own, so a cycle in
 the data is noticed. No query lists every child at once. Once their own
 dependents are removed, the rows of a chunk are read again, so a row a
 subscriber moved to another parent in the meantime stays (dependents of it
-removed before the move stay removed).
+removed before the move stay removed). Beyond that, remove hooks must not
+move or attach rows within the walked relations during the call: a row
+attached after its relation was read is left to the database cascade.
 A write from another session between that read and the remove is not
 detected: ride the caller's transaction and lock the rows if that matters.
 

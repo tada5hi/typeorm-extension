@@ -530,7 +530,8 @@ class EntityDependentsRemover {
  * walked (an entity listener or a subscriber with a remove hook, directly
  * or through a dependent); a filter replaces that default. The database
  * cascade takes the rest. A row's own dependents go before the row. The
- * caller removes the parent afterwards.
+ * caller removes the parent afterwards. Remove hooks must not move or
+ * attach rows within the walked relations during the call.
  *
  * @experimental
  * @param manager The manager to read and remove through.
