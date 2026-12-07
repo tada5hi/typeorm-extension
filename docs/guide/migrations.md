@@ -51,8 +51,8 @@ before the baseline checks run. Without a baseline they behave as before.
 
 ### With a query runner
 
-A caller which holds the lock itself passes its query runner. The runner then uses it as is, takes no lock and never
-releases it:
+A caller which holds the lock itself passes its query runner, e.g. the one `withDatabaseLock` hands to its callback.
+The runner then uses it as is, takes no lock and never releases it:
 
 ```typescript
 import type { DataSource } from 'typeorm';
@@ -64,14 +64,9 @@ import {
 
 declare const dataSource: DataSource;
 
-const queryRunner = dataSource.createQueryRunner();
-try {
-    await withDatabaseLock(queryRunner, MIGRATION_LOCK_NAME, async () => {
-        await runDatabaseMigrations(dataSource, { queryRunner });
-    });
-} finally {
-    await queryRunner.release();
-}
+await withDatabaseLock(dataSource, MIGRATION_LOCK_NAME, async (queryRunner) => {
+    await runDatabaseMigrations(dataSource, { queryRunner });
+});
 ```
 
 The query runner of a lock must not be in a transaction, see [Locks](./locks#transactions).

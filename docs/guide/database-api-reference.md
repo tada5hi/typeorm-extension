@@ -424,15 +424,17 @@ Run a callback while holding a named advisory lock, so only one session at a tim
 declare function withDatabaseLock<T>(
     source: DataSource | QueryRunner,
     name: string,
-    fn: () => Promise<T>,
+    fn: (queryRunner: QueryRunner) => Promise<T>,
     options?: DatabaseLockOptions,
 ): Promise<T>;
 ```
 
 The lock is session scoped: the query runner must stay on one connection for the whole call, which a typeorm
-`QueryRunner` does until it is released. Given a `DataSource`, a query runner is created for the call and released
-afterwards; queries `fn` runs through the data source use another connection, so the pool needs at least two. On an
-unsupported driver no query runner is created. It is released afterwards, also when `fn` throws. A
+`QueryRunner` does until it is released. `fn` receives the query runner holding the lock, and must not release it:
+queries run on it belong to the locked session. Given a `DataSource`, a query runner is created for the call (also
+on an unsupported driver which runs `fn` unlocked, if not `strict`) and released afterwards; queries `fn` runs
+through the data source use another connection, so the pool then needs at least two. The lock is released
+afterwards, also when `fn` throws. A
 transaction `fn` leaves open on the query runner is rolled back first. Nested calls with the same
 name on the same query runner do not block.
 
