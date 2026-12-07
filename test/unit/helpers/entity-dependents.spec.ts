@@ -1,9 +1,15 @@
 /* eslint-disable max-classes-per-file */
-import { 
-    DataSource, 
-    EventSubscriber, 
-    IsNull, 
-    SelectQueryBuilder, 
+import {
+    AfterRemove,
+    Column,
+    DataSource,
+    Entity,
+    EventSubscriber,
+    IsNull,
+    JoinColumn,
+    ManyToOne,
+    PrimaryGeneratedColumn,
+    SelectQueryBuilder,
 } from 'typeorm';
 import type {
     EntitySubscriberInterface,
@@ -77,6 +83,35 @@ class NoteSubscriber implements EntitySubscriberInterface<CascadeNote> {
     }
 }
 
+@Entity({ name: 'cascade_listened' })
+class CascadeListened {
+    @PrimaryGeneratedColumn()
+    id: number;
+
+    @Column({ type: 'int' })
+    rootId: number;
+
+    @ManyToOne(() => CascadeRoot, { onDelete: 'CASCADE' })
+    @JoinColumn({ name: 'rootId' })
+    root?: CascadeRoot;
+
+    @AfterRemove()
+    recordRemove() {
+        records.push({
+            name: 'CascadeListened', 
+            id: JSON.stringify(this.id), 
+            entity: { ...this }, 
+        });
+    }
+}
+
+@EventSubscriber()
+class InsertSubscriber implements EntitySubscriberInterface {
+    afterInsert() {
+        // observes no remove
+    }
+}
+
 const logger : Logger = {
     logQuery: (query: string) => {
         queries.push(query); 
@@ -90,10 +125,13 @@ const logger : Logger = {
 
 let dataSource : DataSource | undefined;
 
-async function setup(subscribers: (new () => EntitySubscriberInterface)[] = [RecordingSubscriber]) {
+async function setup(
+    subscribers: (new () => EntitySubscriberInterface)[] = [RecordingSubscriber],
+    entities: (new () => ObjectLiteral)[] = [],
+) {
     dataSource = new DataSource({
         ...createDataSourceOptions(),
-        entities: CASCADE_ENTITIES,
+        entities: [...CASCADE_ENTITIES, ...entities],
         subscribers,
         synchronize: true,
         logger,
@@ -348,6 +386,56 @@ describe('src/helpers/entity/dependents', () => {
         ]);
     });
 
+    it('should not walk into a row which references itself', async () => {
+        const { dataSource: ds } = await setup();
+        const nodes = ds.getRepository(CascadeNode);
+        const [parent, child] = await nodes.find({ order: { id: 'ASC' } });
+
+        await nodes.update({ id: parent.id }, { parentId: parent.id });
+
+        const removed = await removeEntityDependents(ds.manager, CascadeNode, parent, { includeSelfReferences: true });
+
+        expect(removed).toEqual(1);
+        expect(records.map((record) => record.id)).toEqual([JSON.stringify(child.id)]);
+        expect(await nodes.countBy({ id: parent.id })).toEqual(1);
+    });
+
+    it('should remove rows referencing each other in a cycle once each', async () => {
+        const { dataSource: ds, root } = await setup();
+        const nodes = ds.getRepository(CascadeNode);
+        const [first, second] = await nodes.find({ order: { id: 'ASC' } });
+
+        await nodes.update({ id: first.id }, { parentId: second.id });
+
+        const removed = await removeEntityDependents(ds.manager, CascadeRoot, root, { includeSelfReferences: true });
+
+        expect(removed).toEqual(ROOT_DEPENDENTS.length);
+        expect(records.filter((record) => record.name === 'CascadeNode')).toHaveLength(2);
+        expect(await nodes.count()).toEqual(0);
+    });
+
+    it('should count an entity listener as observing its entity', async () => {
+        const { dataSource: ds, root } = await setup([], [CascadeListened]);
+        const listened = ds.getRepository(CascadeListened);
+
+        await listened.save(listened.create({ rootId: root.id }));
+        records.length = 0;
+
+        const removed = await removeEntityDependents(ds.manager, CascadeRoot, root);
+
+        expect(removed).toEqual(1);
+        expect(names()).toEqual(['CascadeListened']);
+    });
+
+    it('should not count a subscriber without remove hooks as observing', async () => {
+        const { dataSource: ds, root } = await setup([InsertSubscriber]);
+
+        const removed = await removeEntityDependents(ds.manager, CascadeRoot, root);
+
+        expect(removed).toEqual(0);
+        expect(queries.filter((query) => query.startsWith('SELECT'))).toHaveLength(0);
+    });
+
     it('should leave entities no subscriber observes to the database cascade', async () => {
         const { dataSource: ds, root } = await setup([NoteSubscriber]);
 
@@ -397,6 +485,10 @@ describe('src/helpers/entity/dependents', () => {
         class ObjectSubscriber implements EntitySubscriberInterface {
             listenTo() {
                 return Object;
+            }
+
+            afterRemove() {
+                // observes every remove
             }
         }
 

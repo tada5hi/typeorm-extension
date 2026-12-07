@@ -239,11 +239,16 @@ await manager.remove(role);
   dependents are removed before the row.
 - Relations of an entity to itself (tree parents) are skipped, the database
   cascade takes their rows. Set `includeSelfReferences: true` to walk them too.
-- By default only entities a subscriber observes are walked, directly or
-  through a dependent of their own: a subscriber without `listenTo`, one
-  listening to `Object`, to the entity or to a class it extends. Without a
-  listener the database cascade does the same job faster. A `filter` replaces
-  this default: walking continues only through the relations it accepts.
+- By default only entities whose removal runs code are walked, directly or
+  through a dependent of their own: an entity listener (`@BeforeRemove`,
+  `@AfterRemove`), or a subscriber with `beforeRemove` / `afterRemove` which
+  has no `listenTo`, or listens to `Object`, to the entity or to a class it
+  extends. Without one the database cascade does the same job faster. A
+  `filter` replaces this default: walking continues only through the
+  relations it accepts.
+- Cyclic data (a row referencing itself, or rows referencing each other) is
+  removed once per row; within a cycle a row can not go after all of its
+  dependents.
 - The dependent graph is read from the manager's data source on every call.
 
 **The parent**

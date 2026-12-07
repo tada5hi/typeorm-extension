@@ -10,8 +10,9 @@ export type EntityDependentsRemoveOptions = {
 
     /**
      * Whether to walk the relation of a dependent entity to the parent.
-     * Replaces the default, which accepts an entity some subscriber
-     * observes, directly or through a dependent of its own.
+     * Replaces the default, which accepts an entity whose removal runs code
+     * (an entity listener, or a subscriber with a remove hook), directly or
+     * through a dependent of its own.
      */
     filter?: (metadata: EntityMetadata, relation: RelationMetadata) => boolean,
 

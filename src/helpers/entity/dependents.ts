@@ -70,7 +70,22 @@ function buildGraph(manager: EntityManager, includeSelfReferences: boolean) : En
 }
 
 /**
- * Every entity some subscriber observes, directly or through a dependent
+ * Whether removing a row of the entity runs any code: an entity listener
+ * or a subscriber with a remove hook.
+ */
+function isRemoveObserved(metadata: EntityMetadata, subscribers: EntitySubscriberInterface[]) : boolean {
+    if (metadata.beforeRemoveListeners.length > 0 || metadata.afterRemoveListeners.length > 0) {
+        return true;
+    }
+
+    return subscribers.some((subscriber) => (
+        typeof subscriber.beforeRemove === 'function' ||
+        typeof subscriber.afterRemove === 'function'
+    ) && isSubscriberOf(subscriber, metadata.target));
+}
+
+/**
+ * Every entity whose removal is observed, directly or through a dependent
  * of its own: walk from the observed entities up to their parents.
  */
 function findObservedEntities(
@@ -90,7 +105,7 @@ function findObservedEntities(
 
     const { subscribers } = manager.connection;
     const output = new Set<EntityMetadata>(manager.connection.entityMetadatas.filter(
-        (metadata) => subscribers.some((subscriber) => isSubscriberOf(subscriber, metadata.target)),
+        (metadata) => isRemoveObserved(metadata, subscribers),
     ));
 
     const queue = [...output];
@@ -176,11 +191,20 @@ function readJoinValues(
 }
 
 function identify(metadata: EntityMetadata, row: ObjectLiteral) : string {
-    return JSON.stringify(metadata.primaryColumns.map((column) => column.getEntityValue(row)));
+    return JSON.stringify(
+        metadata.primaryColumns.map((column) => column.getEntityValue(row)),
+        (_key, value) => (typeof value === 'bigint' ? value.toString() : value),
+    );
 }
 
 class EntityDependentsRemover {
     protected removed = new Map<EntityMetadata, Set<string>>();
+
+    /**
+     * Rows whose dependents are being removed (the parent and the rows of
+     * the chunks in progress), so cyclic data does not recurse forever.
+     */
+    protected visiting = new Map<EntityMetadata, Set<string>>();
 
     protected count = 0;
 
@@ -191,7 +215,20 @@ class EntityDependentsRemover {
     ) {
     }
 
+    protected useKeys(map: Map<EntityMetadata, Set<string>>, metadata: EntityMetadata) : Set<string> {
+        let keys = map.get(metadata);
+
+        if (!keys) {
+            keys = new Set();
+            map.set(metadata, keys);
+        }
+
+        return keys;
+    }
+
     async execute(metadata: EntityMetadata, parent: ObjectLiteral) : Promise<number> {
+        this.useKeys(this.visiting, metadata).add(identify(metadata, parent));
+
         await this.removeDependentsOf(metadata, parent);
 
         return this.count;
@@ -214,12 +251,8 @@ class EntityDependentsRemover {
         const repository = this.manager.getRepository<ObjectLiteral>(edge.metadata.target);
         const hasDependents = (this.graph.get(edge.metadata) || []).length > 0;
 
-        let removed = this.removed.get(edge.metadata);
-
-        if (!removed) {
-            removed = new Set();
-            this.removed.set(edge.metadata, removed);
-        }
+        const removed = this.useKeys(this.removed, edge.metadata);
+        const visiting = this.useKeys(this.visiting, edge.metadata);
 
         for (;;) {
             const qb = repository.createQueryBuilder(ALIAS);
@@ -245,23 +278,37 @@ class EntityDependentsRemover {
                 throw DriverError.entityDependentsNotRemoved(edge.metadata.name);
             }
 
+            // a row whose dependents are being removed further up (cyclic
+            // data) is removed there
+            const pending = rows.filter((_row, index) => !visiting.has(keys[index]));
+
+            if (pending.length === 0) {
+                break;
+            }
+
+            const pendingKeys = pending.map((row) => identify(edge.metadata, row));
+
             if (hasDependents) {
-                for (const row of rows) {
-                    await this.removeDependentsOf(edge.metadata, row);
+                for (const [index, row] of pending.entries()) {
+                    // removed meanwhile as a dependent of a row before it
+                    if (!removed.has(pendingKeys[index])) {
+                        visiting.add(pendingKeys[index]);
+                        await this.removeDependentsOf(edge.metadata, row);
+                    }
                 }
             }
 
-            // a self reference may have removed rows of this chunk already
-            const pending = rows.filter((_row, index) => !removed.has(keys[index]));
+            const items = pending.filter((_row, index) => !removed.has(pendingKeys[index]));
 
-            if (pending.length > 0) {
-                await repository.remove(pending);
-                this.count += pending.length;
+            if (items.length > 0) {
+                await repository.remove(items);
+                this.count += items.length;
             }
 
-            for (const key of keys) {
+            pendingKeys.forEach((key) => {
+                visiting.delete(key);
                 removed.add(key);
-            }
+            });
 
             if (rows.length < this.chunkSize) {
                 break;
