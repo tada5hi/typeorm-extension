@@ -47,6 +47,7 @@ type RemoveRecord = {
 const records : RemoveRecord[] = [];
 const queries : string[] = [];
 const failure = { key: undefined as string | undefined };
+const hook = { afterRemove: undefined as ((event: RemoveEvent<any>) => Promise<void>) | undefined };
 
 @EventSubscriber()
 class RecordingSubscriber implements EntitySubscriberInterface {
@@ -60,12 +61,16 @@ class RecordingSubscriber implements EntitySubscriberInterface {
         }
     }
 
-    afterRemove(event: RemoveEvent<any>) {
+    async afterRemove(event: RemoveEvent<any>) {
         records.push({
             name: event.metadata.name,
             id: JSON.stringify(event.entityId),
             entity: { ...event.entity },
         });
+
+        if (hook.afterRemove) {
+            await hook.afterRemove(event);
+        }
     }
 }
 
@@ -274,6 +279,7 @@ const ROOT_DEPENDENTS = [
 describe('src/helpers/entity/dependents', () => {
     afterEach(async () => {
         failure.key = undefined;
+        hook.afterRemove = undefined;
         vi.restoreAllMocks();
 
         if (dataSource?.isInitialized) {
@@ -569,6 +575,32 @@ describe('src/helpers/entity/dependents', () => {
             JSON.stringify(second.id),
         ]);
         expect(await nodes.count()).toEqual(0);
+    });
+
+    it('should not remove a row a subscriber moved to another parent meanwhile', async () => {
+        const {
+            dataSource: ds, 
+            root, 
+            other, 
+        } = await setup();
+        const nodes = ds.getRepository(CascadeNode);
+        const [first, second] = await nodes.find({ order: { id: 'ASC' } });
+        const third = await nodes.save(nodes.create({ rootId: root.id, parentId: null }));
+
+        hook.afterRemove = async (event) => {
+            if (event.metadata.target === CascadeNode && event.entityId === second.id) {
+                await event.manager.update(CascadeNode, { id: third.id }, { rootId: other.id });
+            }
+        };
+
+        const removed = await removeEntityDependents(ds.manager, CascadeRoot, root, { includeSelfReferences: true });
+
+        expect(removed).toEqual(ROOT_DEPENDENTS.length);
+        expect(records.filter((record) => record.name === 'CascadeNode').map((record) => record.id)).toEqual([
+            JSON.stringify(second.id),
+            JSON.stringify(first.id),
+        ]);
+        expect(await nodes.findOneBy({ id: third.id })).toMatchObject({ rootId: other.id });
     });
 
     it('should remove a soft-deleted dependent too', async () => {

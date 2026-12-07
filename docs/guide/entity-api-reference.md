@@ -246,13 +246,16 @@ await manager.remove(role);
   has no `listenTo`, or listens to `Object`, to the entity or to a class it
   extends. Without one the database cascade does the same job faster. A
   `filter` replaces this default: walking continues only through the
-  relations it accepts.
+  relations it accepts. A rejected relation is left to the database cascade,
+  and so is every row it reaches, even one an accepted relation selects too,
+  or the parent itself if it lies on a cycle.
 - A row referencing itself is not its own dependent. A row reached twice is
   removed once.
 - Rows referencing each other in a cycle throw a `DriverError` when the walk
   reaches one of them again: removing any of them would take the others
   along through the database cascade, unobserved. Rows removed before stay
-  removed unless the call rides the caller's transaction.
+  removed, unless the call rides the caller's transaction and the error
+  escapes the transaction callback (or the caller rolls back).
 - The dependent graph is read from the manager's data source on every call.
 
 **The parent**
@@ -268,14 +271,17 @@ from the object, throws an `OptionsError` before anything is removed.
 
 Rows are loaded in primary key order, `chunkSize` (default `500`) at a time,
 and removed with `repository.remove(rows)`. No query lists every child at
-once.
+once. Once their own dependents are removed, the rows of a chunk are read
+again, so a row a subscriber moved to another parent in the meantime stays.
+A write from another session between that read and the remove is not
+detected: ride the caller's transaction and lock the rows if that matters.
 
 **Transactions**
 
 - `'chunk'` (default): every chunk is removed in a transaction of its own. A
-  failure leaves the parent with fewer dependents, every removed one observed,
-  and running the call again finishes the job. The manager must not run a
-  transaction.
+  failure leaves the parent with fewer dependents, every removed one observed.
+  Once its cause is gone (e.g. a cycle is broken), running the call again
+  finishes the job. The manager must not run a transaction.
 - `'caller'`: every chunk rides the manager's transaction, which must be
   active. Use it to remove the parent and its dependents all or nothing:
 

@@ -5,6 +5,8 @@ import type {
     EntityTarget,
     ObjectLiteral,
     RelationMetadata,
+    Repository,
+    SelectQueryBuilder,
 } from 'typeorm';
 import { DriverError, OptionsError } from '../../errors';
 import type { EntityDependentsRemoveOptions } from './types';
@@ -273,6 +275,51 @@ class EntityDependentsRemover {
         }
     }
 
+    /**
+     * The rows of the edge's entity referencing the parent, in primary key order.
+     */
+    protected createQuery(
+        repository: Repository<ObjectLiteral>,
+        edge: EntityDependentEdge,
+        values: unknown[],
+    ) : SelectQueryBuilder<ObjectLiteral> {
+        // soft-deleted rows too, the database cascade takes them as well;
+        // select: false columns too, the next edge may reference one
+        const qb = repository.createQueryBuilder(ALIAS).withDeleted();
+
+        for (const column of edge.metadata.columns) {
+            if (!column.isSelect) {
+                qb.addSelect(`${ALIAS}.${column.propertyPath}`);
+            }
+        }
+
+        const others : string[] = [];
+
+        edge.relation.joinColumns.forEach((joinColumn, index) => {
+            const referenced = `${qb.escape(ALIAS)}.${qb.escape(joinColumn.referencedColumn!.databaseName)}`;
+
+            qb.andWhere(
+                `${qb.escape(ALIAS)}.${qb.escape(joinColumn.databaseName)} = :value${index}`,
+                { [`value${index}`]: values[index] },
+            );
+
+            others.push(`${referenced} <> :value${index} OR ${referenced} IS NULL`);
+        });
+
+        if (edge.relation.inverseEntityMetadata === edge.metadata) {
+            // a row referencing itself is not its own dependent: the
+            // referenced columns are unique, so only the parent matches
+            // all of them (NULL never does)
+            qb.andWhere(`(${others.join(' OR ')})`);
+        }
+
+        for (const column of edge.metadata.primaryColumns) {
+            qb.addOrderBy(`${ALIAS}.${column.propertyPath}`, 'ASC');
+        }
+
+        return qb;
+    }
+
     protected async removeEdge(edge: EntityDependentEdge, values: unknown[]) : Promise<void> {
         const repository = this.manager.getRepository<ObjectLiteral>(edge.metadata.target);
         const hasDependents = (this.graph.get(edge.metadata) || []).length > 0;
@@ -281,43 +328,9 @@ class EntityDependentsRemover {
         const visiting = this.useKeys(this.visiting, edge.metadata);
 
         for (;;) {
-            // soft-deleted rows too, the database cascade takes them as well;
-            // select: false columns too, the next edge may reference one
-            const qb = repository.createQueryBuilder(ALIAS).withDeleted();
-
-            for (const column of edge.metadata.columns) {
-                if (!column.isSelect) {
-                    qb.addSelect(`${ALIAS}.${column.propertyPath}`);
-                }
-            }
-
-            const conditions = edge.relation.joinColumns.map((joinColumn, index) => {
-                qb.setParameter(`value${index}`, values[index]);
-
-                const referenced = `${qb.escape(ALIAS)}.${qb.escape(joinColumn.referencedColumn!.databaseName)}`;
-
-                return {
-                    join: `${qb.escape(ALIAS)}.${qb.escape(joinColumn.databaseName)} = :value${index}`,
-                    other: `${referenced} <> :value${index} OR ${referenced} IS NULL`,
-                };
-            });
-
-            for (const condition of conditions) {
-                qb.andWhere(condition.join);
-            }
-
-            if (edge.relation.inverseEntityMetadata === edge.metadata) {
-                // a row referencing itself is not its own dependent: the
-                // referenced columns are unique, so only the parent matches
-                // all of them (NULL never does)
-                qb.andWhere(`(${conditions.map((condition) => condition.other).join(' OR ')})`);
-            }
-
-            for (const column of edge.metadata.primaryColumns) {
-                qb.addOrderBy(`${ALIAS}.${column.propertyPath}`, 'ASC');
-            }
-
-            const rows = await qb.limit(this.chunkSize).getMany();
+            const rows = await this.createQuery(repository, edge, values)
+                .limit(this.chunkSize)
+                .getMany();
             const keys = rows.map((row) => identify(edge.metadata, row) as string);
 
             // a row still being walked further up: removing this chunk would
@@ -336,6 +349,8 @@ class EntityDependentsRemover {
                 throw DriverError.entityDependentsNotRemoved(edge.metadata.name);
             }
 
+            let items = rows;
+
             if (hasDependents) {
                 for (const [index, row] of rows.entries()) {
                     // removed meanwhile as a dependent of a row before it
@@ -343,21 +358,49 @@ class EntityDependentsRemover {
                         await this.removeDependentsOf(edge.metadata, row, keys[index]);
                     }
                 }
-            }
 
-            const items = rows.filter((_row, index) => !removed.has(keys[index]));
+                items = await this.reselect(repository, edge, values, rows.filter(
+                    (_row, index) => !removed.has(keys[index]),
+                ));
+            }
 
             if (items.length > 0) {
+                // read before the remove, which clears the primary key
+                const itemKeys = items.map((row) => identify(edge.metadata, row) as string);
+
                 await repository.remove(items);
                 this.count += items.length;
-            }
 
-            keys.forEach((key) => removed.add(key));
+                itemKeys.forEach((key) => removed.add(key));
+            }
 
             if (rows.length < this.chunkSize) {
                 break;
             }
         }
+    }
+
+    /**
+     * The rows which still reference the parent: a subscriber may have
+     * changed or removed one while the dependents were walked.
+     */
+    protected async reselect(
+        repository: Repository<ObjectLiteral>,
+        edge: EntityDependentEdge,
+        values: unknown[],
+        rows: ObjectLiteral[],
+    ) : Promise<ObjectLiteral[]> {
+        if (rows.length === 0) {
+            return rows;
+        }
+
+        const current = await this.createQuery(repository, edge, values)
+            .andWhereInIds(rows.map((row) => edge.metadata.getEntityIdMap(row)))
+            .getMany();
+
+        const keys = new Set(current.map((row) => identify(edge.metadata, row)));
+
+        return rows.filter((row) => keys.has(identify(edge.metadata, row)));
     }
 }
 
