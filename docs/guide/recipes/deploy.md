@@ -28,17 +28,12 @@ const dataSource = new DataSource({
 });
 await dataSource.initialize();
 
-const queryRunner = dataSource.createQueryRunner();
-try {
-    // one replica at a time, the others wait for the lock
-    await withDatabaseLock(queryRunner, 'migrations', async () => {
-        await dataSource.runMigrations();
-        await assertSchemaMatchesMetadata(dataSource);
-        await runSeeders(dataSource, { seedTracking: true });
-    });
-} finally {
-    await queryRunner.release();
-}
+// one replica at a time, the others wait for the lock
+await withDatabaseLock(dataSource, 'migrations', async () => {
+    await dataSource.runMigrations();
+    await assertSchemaMatchesMetadata(dataSource);
+    await runSeeders(dataSource, { seedTracking: true });
+});
 ```
 
 `./data-source` exports both the options (`DataSourceOptions & SeederOptions`) and
@@ -52,9 +47,10 @@ try {
 - `withDatabaseLock` lets one session at a time into the callback. The others wait, and then find no pending
   migrations and no untracked seeders. The lock is released also when the callback throws. It needs `postgres`,
   `mysql` or `mariadb`.
-- The lock belongs to the query runner's connection, while `runMigrations()` and the seeders use other connections
-  from the pool. With `seedTracking` a second runner keeps its connection while the seeders run, so keep the pool at
-  three connections or more (lock, tracking, seeder writes), and release the query runner at the end.
+- The lock belongs to the connection of a query runner `withDatabaseLock` creates for the call and releases
+  afterwards, while `runMigrations()` and the seeders use other connections from the pool. With `seedTracking` a
+  second runner keeps its connection while the seeders run, so keep the pool at three connections or more (lock,
+  tracking, seeder writes).
 - `assertSchemaMatchesMetadata` throws a `SchemaDriftError` when the migrations do not produce the schema the
   entities describe, so the replica fails to start instead of running against the wrong schema. `seedTracking: true`
   records each seeder in the `seeds` table after it finished. A seeder that writes and then throws is not recorded

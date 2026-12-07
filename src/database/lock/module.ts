@@ -1,4 +1,5 @@
-import type { QueryRunner } from 'typeorm';
+import type { DataSource, QueryRunner } from 'typeorm';
+import { InstanceChecker } from 'typeorm';
 import { DatabaseLockError, DriverError } from '../../errors';
 import type { DatabaseLockOptions } from './types';
 
@@ -111,6 +112,13 @@ export function isDatabaseLockAcquired(rows: unknown) : boolean {
  * afterwards, also when the callback throws. A transaction the callback
  * leaves open on the query runner is rolled back first.
  *
+ * The callback receives the query runner holding the lock: queries run on
+ * it belong to the locked session, so they need no second connection. The
+ * callback must not release it. Given a DataSource, a query runner is
+ * created for the call (also when an unsupported driver runs the callback
+ * unlocked) and released afterwards. Queries `fn` runs through the data
+ * source instead use another pooled connection.
+ *
  * If the release statement fails (e.g. postgres refuses it in a transaction
  * a failed rollback left aborted), the session is ended instead of going
  * back to the pool, which frees the lock. The query runner is released
@@ -133,22 +141,63 @@ export function isDatabaseLockAcquired(rows: unknown) : boolean {
  * rethrown instead.
  */
 export async function withDatabaseLock<T>(
+    source: DataSource | QueryRunner,
+    name: string,
+    fn: (queryRunner: QueryRunner) => Promise<T>,
+    options: DatabaseLockOptions = {},
+) : Promise<T> {
+    if (!InstanceChecker.isDataSource(source)) {
+        return lockQueryRunner(source, name, fn, options);
+    }
+
+    const { type } = source.options;
+
+    // Refused before a query runner is created.
+    if (!statements.has(type) && options.strict !== false) {
+        throw DriverError.lockNotSupported(type);
+    }
+
+    // On the sqlite family createQueryRunner() hands out one shared runner;
+    // its release() only clears caches, so releasing it here is harmless.
+    const queryRunner = source.createQueryRunner();
+
+    try {
+        return await lockQueryRunner(queryRunner, name, fn, options);
+    } finally {
+        // A failed lock release already ended the session and released it.
+        if (!queryRunner.isReleased) {
+            await queryRunner.release();
+        }
+    }
+}
+
+async function lockQueryRunner<T>(
     queryRunner: QueryRunner,
     name: string,
-    fn: () => Promise<T>,
-    options: DatabaseLockOptions = {},
+    fn: (queryRunner: QueryRunner) => Promise<T>,
+    options: DatabaseLockOptions,
 ) : Promise<T> {
     const { type } = queryRunner.dataSource.options;
     const statement = statements.get(type);
 
     if (!statement) {
         if (options.strict === false) {
-            return fn();
+            return fn(queryRunner);
         }
 
         throw DriverError.lockNotSupported(type);
     }
 
+    return lock(queryRunner, statement, name, fn, options);
+}
+
+async function lock<T>(
+    queryRunner: QueryRunner,
+    statement: DatabaseLockStatements,
+    name: string,
+    fn: (queryRunner: QueryRunner) => Promise<T>,
+    options: DatabaseLockOptions,
+) : Promise<T> {
     // The lock outlives a rollback, and postgres refuses the release in an
     // aborted transaction: it would go back to the pool still held.
     if (queryRunner.isTransactionActive) {
@@ -174,7 +223,7 @@ export async function withDatabaseLock<T>(
     let output : T;
 
     try {
-        output = await fn();
+        output = await fn(queryRunner);
     } catch (e) {
         await rollbackTransaction(queryRunner);
 

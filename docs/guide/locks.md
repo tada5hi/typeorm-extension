@@ -14,6 +14,24 @@ import { withDatabaseLock } from 'typeorm-extension';
 
 declare const dataSource: DataSource;
 
+await withDatabaseLock(dataSource, 'migrations', () => dataSource.runMigrations(), { timeout: 60_000 });
+```
+
+- Keep `migrationsRun` off in the data source options. `initialize()` would run the migrations before the lock is
+  taken. Run them inside the callback instead.
+- The lock belongs to a session. Given a data source, the helper creates a query runner for the call, hands it to the
+  callback and releases it afterwards (also on a driver without a lock, if not `strict`). Queries run on that query
+  runner belong to the locked session. Queries the callback runs through the data source (like `runMigrations()`)
+  use another connection, so the pool then needs at least two. Do not release the query runner in the callback.
+- To hold the lock on a session of your own, pass a `QueryRunner` instead. Keep it for the whole call and release it
+  afterwards:
+
+```typescript
+import type { DataSource } from 'typeorm';
+import { withDatabaseLock } from 'typeorm-extension';
+
+declare const dataSource: DataSource;
+
 const queryRunner = dataSource.createQueryRunner();
 try {
     await withDatabaseLock(queryRunner, 'migrations', () => dataSource.runMigrations());
@@ -22,11 +40,6 @@ try {
 }
 ```
 
-- Keep `migrationsRun` off in the data source options. `initialize()` would run the migrations before the lock is
-  taken. Run them inside the callback instead.
-- The lock belongs to the connection of the query runner, so keep the same query runner for the whole call and
-  release it afterwards. The callback's own queries (like `runMigrations()`) use another connection, so the pool
-  needs at least two.
 - By default the call waits until the lock is free. Pass `{ timeout }` in milliseconds to throw a
   `DatabaseLockError` instead; `0` tries once.
 - The lock is released afterwards, also when the callback throws. The callback's error is then rethrown.
@@ -43,8 +56,8 @@ would defeat the lock.
 ### Failed release
 
 If the release statement fails, the session is ended instead of going back to the pool still holding the lock. The
-query runner then counts as released and can not be used any further. Ending the session also frees the locks of
-enclosing calls on the same query runner.
+query runner then counts as released and can not be used any further (one the helper created is not released a
+second time). Ending the session also frees the locks of enclosing calls on the same query runner.
 
 - A callback which returned normally then throws a `DatabaseLockError` with the release error as `cause`.
 - The error of a callback which threw is rethrown unchanged.
