@@ -340,7 +340,7 @@ describe('src/helpers/entity/dependents', () => {
             await items.save(items.create({ rootId: root.id, key }));
         }
 
-        const spy = vi.spyOn(SelectQueryBuilder.prototype, 'getRawAndEntities');
+        const spy = vi.spyOn(SelectQueryBuilder.prototype, 'getMany');
 
         const removed = await removeEntityDependents(ds.manager, CascadeRoot, root, { chunkSize: 2 });
 
@@ -351,7 +351,7 @@ describe('src/helpers/entity/dependents', () => {
         const lengths : number[] = [];
 
         for (const result of spy.mock.results) {
-            lengths.push((await result.value).entities.length);
+            lengths.push((await result.value).length);
         }
 
         expect(lengths.length).toBeGreaterThan(0);
@@ -577,6 +577,22 @@ describe('src/helpers/entity/dependents', () => {
             .rejects.toThrow(DriverError);
         expect(records).toHaveLength(0);
         expect(await nodes.count()).toEqual(2);
+    });
+
+    it('should remove a chain of self references below the parent', async () => {
+        const { dataSource: ds, root } = await setup();
+        const nodes = ds.getRepository(CascadeNode);
+        let previous = (await nodes.find({ order: { id: 'ASC' } }))[1];
+
+        for (let i = 0; i < 200; i++) {
+            previous = await nodes.save(nodes.create({ rootId: root.id, parentId: previous.id }));
+        }
+
+        const removed = await removeEntityDependents(ds.manager, CascadeRoot, root, { includeSelfReferences: true });
+
+        expect(removed).toEqual(ROOT_DEPENDENTS.length + 200);
+        expect(records.filter((record) => record.name === 'CascadeNode')[0].id).toEqual(JSON.stringify(previous.id));
+        expect(await nodes.count()).toEqual(0);
     });
 
     it('should remove a row reached twice once', async () => {

@@ -53,12 +53,6 @@ export class DriverError extends TypeormExtensionError {
         );
     }
 
-    static entityDependentsUnmatched(entity: string) {
-        return new DriverError(
-            `A row of ${entity} could not be matched to the row it references.`,
-        );
-    }
-
     static connectionClosed() {
         return new DriverError('The database connection has already been closed.');
     }
