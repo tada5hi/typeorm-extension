@@ -28,7 +28,7 @@ export async function hasDatabase(context: DatabaseExistenceContext = {}) : Prom
         } catch {
             return false;
         }
-    }, { readOnly: true });
+    });
 
     return inspection.exists && inspection.value;
 }

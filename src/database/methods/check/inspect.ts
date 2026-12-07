@@ -93,30 +93,23 @@ function wouldCreateDatabase(dataSource: DataSource) : boolean {
     return !fs.existsSync(resolveSQLiteDatabasePath(database, process.cwd()));
 }
 
-type DatabaseInspectionOptions = {
-    /**
-     * Report a database which opening would create
-     * (a missing better-sqlite3 file) as missing, without opening it.
-     */
-    readOnly?: boolean
-};
-
 /**
  * Connect to the database of the context and run fn against it.
- * A database which can not be connected to, or which the first query
+ * A database which can not be connected to, which the first query
  * reports as missing (cockroachdb connects to a missing database),
- * does not exist. Any other error of fn propagates.
+ * or which opening would create (a missing better-sqlite3 file,
+ * which is then not opened) does not exist. Any other error of fn
+ * propagates.
  */
 export async function inspectDatabase<T>(
     context: DatabaseExistenceContext,
     fn: (dataSource: DataSource, queryRunner: QueryRunner) => Promise<T>,
-    options: DatabaseInspectionOptions = {},
 ) : Promise<DatabaseInspection<T>> {
     const { dataSource, cleanup } = await resolveInspectionDataSource(context);
 
     try {
         if (!dataSource.isInitialized) {
-            if (options.readOnly && wouldCreateDatabase(dataSource)) {
+            if (wouldCreateDatabase(dataSource)) {
                 return { exists: false };
             }
 

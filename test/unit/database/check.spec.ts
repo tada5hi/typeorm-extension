@@ -95,6 +95,14 @@ async function seedFile() : Promise<void> {
     });
 }
 
+/**
+ * An empty file is an empty sqlite database: the check opens it, but never a missing one.
+ */
+function createEmptyFile() : void {
+    fs.mkdirSync(path.dirname(databasePath), { recursive: true });
+    fs.writeFileSync(databasePath, '');
+}
+
 async function readKeptRows() : Promise<unknown[]> {
     return inspectFile((inspector) => inspector.query('SELECT "id" FROM "keep"'));
 }
@@ -222,6 +230,17 @@ describe('src/database/methods/check', () => {
         });
     });
 
+    it('should report a missing better-sqlite3 file without creating it', async () => {
+        fs.mkdirSync(path.dirname(databasePath), { recursive: true });
+
+        await expect(checkDatabase({ options: createFileDataSourceOptions() })).resolves.toEqual({
+            exists: false,
+            schema: false,
+            migrationsPending: [],
+        });
+        expect(fs.existsSync(databasePath)).toBe(false);
+    });
+
     it('should not drop the schema on options with dropSchema', async () => {
         await seedFile();
 
@@ -288,7 +307,7 @@ describe('src/database/methods/check', () => {
         });
 
         it('should not synchronize an uninitialized one', async () => {
-            fs.mkdirSync(path.dirname(databasePath), { recursive: true });
+            createEmptyFile();
 
             dataSource = createDataSource(createFileDataSourceOptions({ synchronize: true }));
 
@@ -330,7 +349,7 @@ describe('src/database/methods/check', () => {
 
     describe('registered data source', () => {
         it('should not initialize an uninitialized one', async () => {
-            fs.mkdirSync(path.dirname(databasePath), { recursive: true });
+            createEmptyFile();
 
             dataSource = createDataSource(createFileDataSourceOptions({ synchronize: true }));
             setDataSource(dataSource);
@@ -395,7 +414,7 @@ describe('src/database/methods/check', () => {
         }
 
         it('should list the baseline on a fresh database', async () => {
-            fs.mkdirSync(path.dirname(databasePath), { recursive: true });
+            createEmptyFile();
 
             const result = await checkDatabase({ options: migrationOptions(CURRENT) });
 

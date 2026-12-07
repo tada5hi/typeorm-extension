@@ -184,7 +184,8 @@ declare function checkDatabase(
 ): Promise<DatabaseCheckResult>;
 ```
 
-Check whether the database exists and whether its schema is up to date. The schema is never synchronized, migrated or dropped.
+Check whether the database exists and whether its schema is up to date. The schema is never synchronized, migrated or dropped,
+and a missing better-sqlite3 file is reported as missing rather than created.
 With migrations configured, a database state the migration runner refuses throws its `MigrationPlanError`; use
 [hasDatabase](#hasdatabase) to only check whether the database exists.
 

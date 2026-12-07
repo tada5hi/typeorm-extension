@@ -95,8 +95,8 @@ const { exists, schema, migrationsPending } = await checkDatabase({ options });
 The result has three fields:
 
 - `exists`: whether the database exists. A missing database is reported as `false`, on cockroachdb as well.
-  Any failure to connect (also wrong credentials or an unreachable host) is reported as `false`. On better-sqlite3,
-  connecting creates a missing database file, so `exists` is `true` there.
+  Any failure to connect (also wrong credentials or an unreachable host) is reported as `false`. A missing
+  better-sqlite3 file is reported as `false` without opening it, so the check does not create it.
 - `schema`: whether the schema is up to date. With migrations configured, this is `true` when the
   [migration runner](./migrations) has nothing left to do, so it is `false` while a baseline is still to be adopted.
   Without migrations, a database which already has a migrations table counts as up to date only when no entities are

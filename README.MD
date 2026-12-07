@@ -374,8 +374,9 @@ import { checkDatabase } from 'typeorm-extension';
 ```
 
 A missing database is reported as `exists: false`, and so is any failure to connect (also wrong credentials or an
-unreachable host). On mongodb, which creates a database lazily, `exists` is `true` once the connection succeeds, and
-`schema` is `true` when no migrations are configured.
+unreachable host). A missing better-sqlite3 file is reported as `exists: false` and not created. On mongodb, which
+creates a database lazily, `exists` is `true` once the connection succeeds, and `schema` is `true` when no migrations
+are configured.
 
 A data source passed as `dataSource` takes precedence over `options`. It and a registered one follow the same rule:
 an initialized one is used as is and never destroyed, an uninitialized one is left untouched and the check runs on a
