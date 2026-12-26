@@ -187,6 +187,9 @@ refused with a `DriverError` before they are sent, and the call rejects in the s
 a nested savepoint. Statements sent with `queryRunner.stream()` are not covered: do not write through a stream after a
 caught deadlock.
 
+On postgres and cockroachdb the check runs before typeorm calls its `beforeTransactionCommit` subscribers. A subscriber
+which catches a failed statement there is not noticed: do not catch database errors in it.
+
 To run the transaction again after a lock conflict the callback may have caught, check the `cause` as well:
 `isDatabaseLockConflictError(error) || isDatabaseLockConflictError(error.cause)`.
 
