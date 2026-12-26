@@ -1,4 +1,4 @@
-import { runWithConnection } from '../connection';
+import { withDatabaseConnection } from '../connection';
 import type {
     DatabaseCreateOperation,
     DatabaseDropOperation,
@@ -18,7 +18,7 @@ export class CockroachDBDialect implements IDatabaseDialect {
     async create(operation: DatabaseCreateOperation): Promise<unknown> {
         const connection = this.connectionFactory.create(operation.initialDatabase);
 
-        return runWithConnection(connection, () => connection.execute(
+        return withDatabaseConnection(connection, () => connection.execute(
             buildCockroachDBCreateDatabaseQuery(
                 operation.params.database as string,
                 operation.ifNotExist,
@@ -29,7 +29,7 @@ export class CockroachDBDialect implements IDatabaseDialect {
     async drop(operation: DatabaseDropOperation): Promise<unknown> {
         const connection = this.connectionFactory.create(operation.initialDatabase);
 
-        return runWithConnection(connection, () => connection.execute(
+        return withDatabaseConnection(connection, () => connection.execute(
             buildCockroachDBDropDatabaseQuery(
                 operation.params.database as string,
                 operation.ifExist,

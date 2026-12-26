@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { DataSource } from 'typeorm';
 import type { DataSourceOptions } from 'typeorm';
 import {
@@ -149,6 +150,7 @@ describe.runIf(driver && supportsDatabaseDrop(driver))(`src/database/methods (${
 describe.runIf(driver === 'mysql')('src/database/methods authentication (mysql)', () => {
     const username = 'typeorm_extension_auth';
     const database = 'typeorm_extension_auth';
+    const password = randomUUID();
 
     let dataSource : DataSource;
 
@@ -159,8 +161,8 @@ describe.runIf(driver === 'mysql')('src/database/methods authentication (mysql)'
 
     beforeEach(async () => {
         await dataSource.query(`DROP USER IF EXISTS '${username}'@'%'`);
-        await dataSource.query(`CREATE USER '${username}'@'%' IDENTIFIED WITH caching_sha2_password BY 'secret'`);
-        await dataSource.query(`GRANT ALL ON *.* TO '${username}'@'%'`);
+        await dataSource.query(`CREATE USER '${username}'@'%' IDENTIFIED WITH caching_sha2_password BY '${password}'`);
+        await dataSource.query(`GRANT ALL ON \`${database}\`.* TO '${username}'@'%'`);
     });
 
     afterAll(async () => {
@@ -176,7 +178,7 @@ describe.runIf(driver === 'mysql')('src/database/methods authentication (mysql)'
     function createOptions(extra: Record<string, unknown> = {}) {
         return createIntegrationDataSourceOptions([], {
             username,
-            password: 'secret',
+            password,
             database,
             extra,
         });

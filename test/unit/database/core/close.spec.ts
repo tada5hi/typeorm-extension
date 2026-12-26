@@ -44,6 +44,22 @@ describe('src/database/core (close)', () => {
         expect(connectionFactory.openConnections.size).toEqual(0);
     });
 
+    it('should not let a close which throws synchronously hide it either', async () => {
+        const dialect = new MySQLDialect({
+            create: () => ({
+                open: async () => undefined,
+                execute: async () => {
+                    throw new Error('boom');
+                },
+                close: () => {
+                    throw new Error('closed state');
+                },
+            }),
+        });
+
+        await expect(run(dialect, 'create')).rejects.toThrow('boom');
+    });
+
     it.each(EXECUTING)('should report a failing close when %s could %s', async (name, method) => {
         const connectionFactory = new MemoryDatabaseConnectionFactory();
 
