@@ -571,7 +571,7 @@ typeorm throws as well as the raw driver error. The codes they recognize:
 
 | Driver                  | Unique violation                                      | Foreign key violation                                             | Lock conflict                              |
 |-------------------------|-------------------------------------------------------|-------------------------------------------------------------------|--------------------------------------------|
-| postgres, cockroachdb   | `23505`                                               | `23503`                                                           | `40P01`, `40001`, `55P03`                  |
+| postgres, cockroachdb   | `23505`                                               | `23503`, `23001` (postgres 18+, RESTRICT)                         | `40P01`, `40001`, `55P03`                  |
 | mysql, mariadb          | `ER_DUP_ENTRY`                                        | `ER_NO_REFERENCED_ROW(_2)`, `ER_ROW_IS_REFERENCED(_2)`            | `ER_LOCK_DEADLOCK`, `ER_LOCK_WAIT_TIMEOUT`, `ER_LOCK_NOWAIT` |
 | better-sqlite3          | `SQLITE_CONSTRAINT_UNIQUE`, `SQLITE_CONSTRAINT_PRIMARYKEY` | `SQLITE_CONSTRAINT_FOREIGNKEY`, `SQLITE_CONSTRAINT_TRIGGER` with the message `FOREIGN KEY constraint failed` | not covered |
 | mssql (`number`)        | `2627`, `2601`                                        | `547` naming a FOREIGN KEY or REFERENCE constraint                | `1205`, `1222`                             |

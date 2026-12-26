@@ -86,8 +86,10 @@ export class MySQLConnectionFactory implements IDatabaseConnectionFactory {
                 connection = undefined;
 
                 await new Promise<void>((resolve, reject) => {
-                    current.end((error?: Error) => {
-                        if (error) {
+                    current.end((error?: Error & { fatal?: boolean }) => {
+                        // A fatal error means the connection is already
+                        // gone, so there is nothing left to close.
+                        if (error && !error.fatal) {
                             reject(error);
 
                             return;

@@ -17,9 +17,11 @@ import {
 import { ConstraintChild } from '../../data/entity/constraint-child';
 import { ConstraintDocument } from '../../data/entity/constraint-document';
 import { ConstraintParent } from '../../data/entity/constraint-parent';
+import { ConstraintRestrictChild } from '../../data/entity/constraint-restrict-child';
 import type { IntegrationDriver } from '../../data/typeorm/integration';
 import {
     createIntegrationDataSourceOptions,
+    supportsRestrictAction,
     supportsSchemaMetadata,
     useIntegrationDriver,
 } from '../../data/typeorm/integration';
@@ -63,7 +65,11 @@ describe.runIf(supportsSchemaMetadata(driver))(`src/database/error (${driver})`,
     beforeAll(async () => {
         dataSource = new TypeORMDataSource(
             createIntegrationDataSourceOptions(
-                [ConstraintParent, ConstraintChild],
+                [
+                    ConstraintParent,
+                    ConstraintChild,
+                    ...(supportsRestrictAction(driver) ? [ConstraintRestrictChild] : []),
+                ],
                 // typeorm's cockroachdb query runner replays a transaction on
                 // 40001 by itself: the victim wins after its restart and the
                 // other session waits on it, so the error never surfaces.
@@ -75,6 +81,7 @@ describe.runIf(supportsSchemaMetadata(driver))(`src/database/error (${driver})`,
         const queryRunner = dataSource.createQueryRunner();
 
         try {
+            await queryRunner.dropTable('constraint_restrict_child', true, true, true);
             await queryRunner.dropTable('constraint_child', true, true, true);
             await queryRunner.dropTable('constraint_parent', true, true, true);
         } finally {
@@ -86,6 +93,11 @@ describe.runIf(supportsSchemaMetadata(driver))(`src/database/error (${driver})`,
 
     beforeEach(async () => {
         await dataSource.getRepository(ConstraintChild).clear();
+
+        if (supportsRestrictAction(driver)) {
+            await dataSource.getRepository(ConstraintRestrictChild).clear();
+        }
+
         await dataSource.getRepository(ConstraintParent).createQueryBuilder().delete().execute();
 
         await dataSource.getRepository(ConstraintParent).insert([
@@ -102,6 +114,7 @@ describe.runIf(supportsSchemaMetadata(driver))(`src/database/error (${driver})`,
         const queryRunner = dataSource.createQueryRunner();
 
         try {
+            await queryRunner.dropTable('constraint_restrict_child', true, true, true);
             await queryRunner.dropTable('constraint_child', true, true, true);
             await queryRunner.dropTable('constraint_parent', true, true, true);
         } finally {
@@ -152,6 +165,24 @@ describe.runIf(supportsSchemaMetadata(driver))(`src/database/error (${driver})`,
             foreignKey: true,
             lock: false,
         });
+    });
+
+    // postgres 18 reports a RESTRICT key as 23001, before 18 it was 23503.
+    it.runIf(supportsRestrictAction(driver))('should classify a refusal by a RESTRICT foreign key', async () => {
+        await dataSource.getRepository(ConstraintRestrictChild).insert({ id: 1, parentId: 1 });
+
+        const parents = dataSource.getRepository(ConstraintParent);
+
+        for (const statement of [
+            () => parents.delete({ id: 1 }),
+            () => parents.update({ id: 1 }, { id: 10 }),
+        ]) {
+            expect(classify(await capture(statement))).toEqual({
+                unique: false,
+                foreignKey: true,
+                lock: false,
+            });
+        }
     });
 
     it('should classify the victim of a deadlock', async () => {

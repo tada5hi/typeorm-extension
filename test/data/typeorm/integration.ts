@@ -176,6 +176,14 @@ export function supportsDataSourceTimezone(driver?: IntegrationDriver) : boolean
 }
 
 /**
+ * Whether a foreign key can be declared ON DELETE / ON UPDATE RESTRICT
+ * (mssql and oracle only know NO ACTION).
+ */
+export function supportsRestrictAction(driver?: IntegrationDriver) : boolean {
+    return !!driver && ['postgres', 'cockroachdb', 'mysql', 'mariadb'].includes(driver);
+}
+
+/**
  * An empty variable is a value, not an absence — the drivers which run without
  * authentication are configured with an explicitly empty user/password.
  */

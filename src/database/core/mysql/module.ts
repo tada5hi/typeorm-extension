@@ -1,3 +1,4 @@
+import { useDatabaseConnectionOnce } from '../connection';
 import type {
     DatabaseCreateOperation,
     DatabaseDropOperation,
@@ -22,34 +23,34 @@ export class MySQLDialect implements IDatabaseDialect {
     async create(operation: DatabaseCreateOperation): Promise<unknown> {
         const connection = this.connectionFactory.create(operation.initialDatabase);
 
-        await connection.open();
-
-        try {
-            return await connection.execute(
-                buildMySQLCreateDatabaseQuery(operation.params, operation.ifNotExist),
-            );
-        } finally {
-            await connection.close();
-        }
+        return useDatabaseConnectionOnce(connection, () => connection.execute(
+            buildMySQLCreateDatabaseQuery(operation.params, operation.ifNotExist),
+        ));
     }
 
     async drop(operation: DatabaseDropOperation): Promise<unknown> {
         const connection = this.connectionFactory.create(operation.initialDatabase);
 
-        await connection.open();
-
-        try {
+        return useDatabaseConnectionOnce(connection, async () => {
             await connection.execute(MYSQL_FOREIGN_KEY_CHECKS_OFF);
 
+            let output : unknown;
+
             try {
-                return await connection.execute(
+                output = await connection.execute(
                     buildMySQLDropDatabaseQuery(operation.params.database as string, operation.ifExist),
                 );
-            } finally {
-                await connection.execute(MYSQL_FOREIGN_KEY_CHECKS_ON);
+            } catch (e) {
+                // must not hide why the drop failed
+                await connection.execute(MYSQL_FOREIGN_KEY_CHECKS_ON).catch(() => undefined);
+
+                throw e;
             }
-        } finally {
-            await connection.close();
-        }
+
+            // a supplied connection stays open, so its caller has to know if this fails
+            await connection.execute(MYSQL_FOREIGN_KEY_CHECKS_ON);
+
+            return output;
+        });
     }
 }

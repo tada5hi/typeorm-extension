@@ -1,3 +1,4 @@
+import { useDatabaseConnectionOnce } from '../connection';
 import type {
     DatabaseCreateOperation,
     DatabaseDropOperation,
@@ -26,12 +27,6 @@ export class MongoDBDialect implements IDatabaseDialect {
     async drop(operation: DatabaseDropOperation): Promise<unknown> {
         const connection = this.connectionFactory.create(operation.params.database);
 
-        await connection.open();
-
-        try {
-            return await connection.execute(buildMongoDBDropDatabaseCommand());
-        } finally {
-            await connection.close();
-        }
+        return useDatabaseConnectionOnce(connection, () => connection.execute(buildMongoDBDropDatabaseCommand()));
     }
 }

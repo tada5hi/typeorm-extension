@@ -250,6 +250,53 @@ describe.runIf(supportsDatabaseLock(driver))(`src/database/lock (${driver})`, ()
         });
     });
 
+    it.runIf(driver === 'mysql' || driver === 'mariadb')('should tell names apart under NO_BACKSLASH_ESCAPES', async () => {
+        const source = new TypeORMDataSource(createIntegrationDataSourceOptions([], { extra: { noBackslashEscapes: true } }));
+
+        await source.initialize();
+
+        try {
+            const connectWithMode = async () => {
+                const queryRunner = await connect(source);
+
+                await queryRunner.query('SET SESSION sql_mode = \'NO_BACKSLASH_ESCAPES\'');
+
+                return queryRunner;
+            };
+
+            const a = await connectWithMode();
+            const b = await connectWithMode();
+
+            // the last one would end the literal if it were escaped with a backslash
+            const names = ['a\'b', 'a"b', 'a\\b', 'a\\\\b', 'a\\', '\\\' OR 1=1 -- '];
+
+            // what the server reads is the name itself
+            for (const name of names) {
+                expect(await a.query('SELECT ? AS `value`', [name])).toEqual([{ value: name }]);
+            }
+
+            for (const name of names) {
+                await withDatabaseLock(a, name, async () => {
+                    for (const other of names) {
+                        const attempt = withDatabaseLock(b, other, async () => 'b', { timeout: 0 });
+
+                        if (other === name) {
+                            await expect(attempt).rejects.toBeInstanceOf(DatabaseLockError);
+                        } else {
+                            await expect(attempt).resolves.toEqual('b');
+                        }
+                    }
+                });
+
+                await expect(withDatabaseLock(b, name, async () => 'b', { timeout: 0 })).resolves.toEqual('b');
+            }
+        } finally {
+            await Promise.all(runners.map((runner) => runner.release()));
+            runners.length = 0;
+            await source.destroy();
+        }
+    });
+
     it.runIf(driver === 'mysql' || driver === 'mariadb')('should scope the lock to the database', async () => {
         await dataSource.query(`CREATE DATABASE IF NOT EXISTS \`${SECOND_DATABASE}\``);
 

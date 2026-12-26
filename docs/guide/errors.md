@@ -40,13 +40,16 @@ read from the error's `driverError` first, then from the error itself.
 
 | Driver                | Unique violation                                                  | Foreign key violation                                                                                    | Lock conflict                                                   |
 |-----------------------|-------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------|
-| postgres              | `23505`                                                           | `23503`                                                                                                  | `40P01`, `40001`, `55P03`                                       |
+| postgres              | `23505`                                                           | `23503`, `23001`                                                                                         | `40P01`, `40001`, `55P03`                                       |
 | cockroachdb           | `23505`                                                           | `23503`                                                                                                  | `40001`, `55P03`                                                |
 | mysql, mariadb        | `ER_DUP_ENTRY`                                                    | `ER_NO_REFERENCED_ROW`, `ER_NO_REFERENCED_ROW_2`, `ER_ROW_IS_REFERENCED`, `ER_ROW_IS_REFERENCED_2`         | `ER_LOCK_DEADLOCK`, `ER_LOCK_WAIT_TIMEOUT`, `ER_LOCK_NOWAIT`    |
 | mssql (`number`)      | `2627`, `2601`                                                    | `547`, when the message names a `FOREIGN KEY` or `REFERENCE` constraint (547 is shared with `CHECK`)      | `1205`, `1222`                                                  |
 | oracle                | `ORA-00001`                                                       | `ORA-02291`, `ORA-02292`                                                                                 | `ORA-00060`, `ORA-08177`, `ORA-00054`                           |
 | better-sqlite3        | `SQLITE_CONSTRAINT_UNIQUE`, `SQLITE_CONSTRAINT_PRIMARYKEY`         | `SQLITE_CONSTRAINT_FOREIGNKEY`, and `SQLITE_CONSTRAINT_TRIGGER` with the message `FOREIGN KEY constraint failed` | not covered                                                     |
 | mongodb               | `11000`, `11001`                                                  | not covered                                                                                              | not covered                                                     |
+
+PostgreSQL 18 reports a row still referenced through an `ON DELETE RESTRICT` / `ON UPDATE RESTRICT` key as `23001`.
+Older versions, and `NO ACTION` keys on every version, report `23503`.
 
 oracle is also matched by `errorNum` (`1`, `2291`, `2292`, `60`, `8177`, `54`). For the details of each helper, see
 the [API reference](./database-api-reference#isdatabaseuniqueviolationerror).
@@ -112,6 +115,10 @@ console.warn('write failed', { code: readDatabaseErrorCode(error) });
 ```
 
 - On mssql the server error `number` is read before the generic `code` (`EREQUEST`).
+- An mssql error the client raised itself has no server number (`mssql` 12.8.2 and later), so its `code` is returned,
+  e.g. `ETIMEOUT` for a request timeout or `ECANCEL` for a cancelled request. No classifier matches it: a request
+  timeout is not the server's lock timeout (`1222`), and it does not tell whether the statement took effect, so it is no
+  reason to run the transaction again.
 - mysql2 names a mariadb error after MySQL's table. An error only mariadb has comes back as its `errno`.
 - A value which is not a short plain token (at most 64 letters, digits, `_` or `-`) is skipped, so a message, which
   may quote stored values, is never returned.

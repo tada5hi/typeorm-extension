@@ -1,3 +1,4 @@
+import { useDatabaseConnectionOnce } from '../connection';
 import type {
     DatabaseCreateOperation,
     DatabaseDropOperation,
@@ -22,12 +23,10 @@ export class PostgresDialect implements IDatabaseDialect {
 
         const connection = this.connectionFactory.create(operation.initialDatabase);
 
-        await connection.open();
-
         let exists = false;
         let result: unknown;
 
-        try {
+        await useDatabaseConnectionOnce(connection, async () => {
             if (operation.ifNotExist) {
                 const existsResult = await connection.execute(
                     buildPostgresDatabaseExistsQuery(params.database as string),
@@ -39,9 +38,7 @@ export class PostgresDialect implements IDatabaseDialect {
             if (!exists) {
                 result = await connection.execute(buildPostgresCreateDatabaseQuery(params));
             }
-        } finally {
-            await connection.close();
-        }
+        });
 
         if (exists) {
             return undefined;
@@ -54,13 +51,9 @@ export class PostgresDialect implements IDatabaseDialect {
         if (typeof params.schema === 'string' && params.schema !== 'public') {
             const schemaConnection = this.connectionFactory.create(params.database);
 
-            await schemaConnection.open();
+            const query = buildPostgresCreateSchemaQuery(params.schema);
 
-            try {
-                await schemaConnection.execute(buildPostgresCreateSchemaQuery(params.schema));
-            } finally {
-                await schemaConnection.close();
-            }
+            await useDatabaseConnectionOnce(schemaConnection, () => schemaConnection.execute(query));
         }
 
         return result;
@@ -69,14 +62,8 @@ export class PostgresDialect implements IDatabaseDialect {
     async drop(operation: DatabaseDropOperation): Promise<unknown> {
         const connection = this.connectionFactory.create(operation.initialDatabase);
 
-        await connection.open();
-
-        try {
-            return await connection.execute(
-                buildPostgresDropDatabaseQuery(operation.params.database as string, operation.ifExist),
-            );
-        } finally {
-            await connection.close();
-        }
+        return useDatabaseConnectionOnce(connection, () => connection.execute(
+            buildPostgresDropDatabaseQuery(operation.params.database as string, operation.ifExist),
+        ));
     }
 }

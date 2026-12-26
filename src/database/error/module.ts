@@ -90,6 +90,7 @@ const CODES : Record<DatabaseErrorKind, DatabaseErrorCodes> = {
     foreignKeyViolation: {
         code: [
             '23503', // postgres, cockroachdb: foreign_key_violation, both directions
+            '23001', // postgres 18+: restrict_violation, the row is still referenced by a RESTRICT key
             'ER_NO_REFERENCED_ROW', // mysql, mariadb: the referenced row is missing
             'ER_NO_REFERENCED_ROW_2', // same, reported with the constraint name
             'ER_ROW_IS_REFERENCED', // mysql, mariadb: the row is still referenced
@@ -161,7 +162,7 @@ export function isDatabaseUniqueViolationError(error: unknown) : boolean {
  * True when the error is a foreign key violation, in either direction:
  * a row references a missing one, or a row still referenced is deleted.
  * postgres, better-sqlite3 and mssql report both with one code, so the
- * statement tells them apart.
+ * statement tells them apart (postgres 18 has its own for a RESTRICT key).
  *
  * mssql raises 547 for a CHECK constraint as well, so the message decides:
  * it names a FOREIGN KEY constraint when the referenced row is missing and a
@@ -255,7 +256,8 @@ function toDatabaseErrorCode(input: unknown) : string | undefined {
  * `ORA-00001`, or a number as a string (mssql `2627`, mongodb `11000`).
  *
  * mssql's `number` is read before its `code`, which is the generic
- * `EREQUEST` for every server error. mysql2 names a mariadb error after
+ * `EREQUEST` for every server error. A client error (`ETIMEOUT`, `ECANCEL`)
+ * has no number with mssql 12.8.2+ and is returned by its `code`. mysql2 names a mariadb error after
  * MySQL's table: an error only mariadb has comes back as its `errno`, and a
  * number both servers use for different errors carries MySQL's name. A value which is not a short plain
  * token (at most 64 letters, digits, `_`, `-`) is skipped, so a message, which may
