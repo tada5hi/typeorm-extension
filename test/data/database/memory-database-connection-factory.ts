@@ -24,6 +24,11 @@ export class MemoryDatabaseConnectionFactory implements IDatabaseConnectionFacto
 
     openConnections = new Set<number>();
 
+    /**
+     * Reject close() with this error, after the connection is closed.
+     */
+    closeError?: Error;
+
     protected counter = 0;
 
     protected respond: (statement: string, database?: string) => unknown;
@@ -84,6 +89,10 @@ export class MemoryDatabaseConnectionFactory implements IDatabaseConnectionFacto
 
                 this.openConnections.delete(connection);
                 this.events.push({ type: 'close', connection });
+
+                if (this.closeError) {
+                    throw this.closeError;
+                }
             },
         };
     }

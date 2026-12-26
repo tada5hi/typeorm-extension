@@ -1,3 +1,4 @@
+import { runWithCleanup, runWithConnection } from '../connection';
 import type {
     DatabaseCreateOperation,
     DatabaseDropOperation,
@@ -22,34 +23,23 @@ export class MySQLDialect implements IDatabaseDialect {
     async create(operation: DatabaseCreateOperation): Promise<unknown> {
         const connection = this.connectionFactory.create(operation.initialDatabase);
 
-        await connection.open();
-
-        try {
-            return await connection.execute(
-                buildMySQLCreateDatabaseQuery(operation.params, operation.ifNotExist),
-            );
-        } finally {
-            await connection.close();
-        }
+        return runWithConnection(connection, () => connection.execute(
+            buildMySQLCreateDatabaseQuery(operation.params, operation.ifNotExist),
+        ));
     }
 
     async drop(operation: DatabaseDropOperation): Promise<unknown> {
         const connection = this.connectionFactory.create(operation.initialDatabase);
 
-        await connection.open();
-
-        try {
+        return runWithConnection(connection, async () => {
             await connection.execute(MYSQL_FOREIGN_KEY_CHECKS_OFF);
 
-            try {
-                return await connection.execute(
+            return runWithCleanup(
+                () => connection.execute(
                     buildMySQLDropDatabaseQuery(operation.params.database as string, operation.ifExist),
-                );
-            } finally {
-                await connection.execute(MYSQL_FOREIGN_KEY_CHECKS_ON);
-            }
-        } finally {
-            await connection.close();
-        }
+                ),
+                () => connection.execute(MYSQL_FOREIGN_KEY_CHECKS_ON),
+            );
+        });
     }
 }

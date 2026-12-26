@@ -112,6 +112,42 @@ In code, pass `initialDatabase: 'postgres'` to `createDatabase()` or `dropDataba
 
 See [Database](./database#create).
 
+## `PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED` when you connect to mysql
+
+`PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED` is the error's `code`. The message starts with `Server requested authentication using
+caching_sha2_password, which needs the server's RSA public key.`
+
+**Cause:** the account logs in with `caching_sha2_password` or `sha256_password`, and the connection has no TLS. The
+first login after the account or the server changed (later ones may be answered from the server's cache) encrypts the
+password with the server's RSA key. Since version 3.26, `mysql2` no longer fetches that key from the server unasked,
+because anyone between client and server could answer with their own key and read the password. `mysql2` is installed by
+your project, not by this library, so the error can appear after you update it.
+
+**Fix:**
+
+- Preferred: connect with TLS, through the `ssl` data source option.
+- Without TLS, pin the server's key in `extra.serverPublicKey`. It is a PEM string, which you copy from the server
+  over a connection you trust (`SHOW STATUS LIKE 'Caching_sha2_password_rsa_public_key'`, or `'Rsa_public_key'` for `sha256_password`):
+
+```typescript
+import { readFileSync } from 'node:fs';
+import type { DataSourceOptions } from 'typeorm';
+
+export const options: DataSourceOptions = {
+    type: 'mysql',
+    host: 'db.internal',
+    username: 'app',
+    password: process.env.DB_PASSWORD,
+    database: 'app',
+    extra: { serverPublicKey: readFileSync('certs/mysql-public-key.pem', 'utf8') },
+};
+```
+
+Do not use `extra.allowPublicKeyRetrieval: true` in production. It restores the unverified fetch, so it only fits a local
+or test server.
+
+See [Driver options in `extra`](./data-source#driver-options-in-extra).
+
 ## Variables from `.env` are ignored
 
 **Cause:** the library reads `process.env` only. It does not load `.env` files.

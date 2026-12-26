@@ -1,3 +1,4 @@
+import { runWithConnection } from '../connection';
 import type {
     DatabaseCreateOperation,
     DatabaseDropOperation,
@@ -14,15 +15,9 @@ export class OracleDialect implements IDatabaseDialect {
     async create(operation: DatabaseCreateOperation): Promise<unknown> {
         const connection = this.connectionFactory.create(operation.initialDatabase);
 
-        await connection.open();
-
-        try {
-            return await connection.execute(
-                buildOracleCreateDatabaseQuery(operation.params.database as string),
-            );
-        } finally {
-            await connection.close();
-        }
+        return runWithConnection(connection, () => connection.execute(
+            buildOracleCreateDatabaseQuery(operation.params.database as string),
+        ));
     }
 
     /**

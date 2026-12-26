@@ -115,6 +115,32 @@ describe('src/database/core/mysql', () => {
         expect(connectionFactory.openConnections.size).toEqual(0);
     });
 
+    it('should report why the drop failed when the connection is gone afterwards', async () => {
+        let closed = false;
+        const connectionFactory = new MemoryDatabaseConnectionFactory((sql) => {
+            if (closed) {
+                throw new Error('closed state');
+            }
+
+            if (sql.startsWith('DROP DATABASE')) {
+                closed = true;
+
+                throw new Error('boom');
+            }
+
+            return { ok: true };
+        });
+
+        connectionFactory.closeError = new Error('closed state');
+
+        const dialect = new MySQLDialect(connectionFactory);
+
+        await expect(dialect.drop({
+            params: { database: 'app' },
+            ifExist: true,
+        })).rejects.toThrow('boom');
+    });
+
     it('should derive the character set from the collation', () => {
         expect(deriveMySQLCharacterSet('utf8mb4_general_ci')).toEqual('utf8mb4');
         expect(deriveMySQLCharacterSet('UTF8_general_ci')).toEqual('utf8');

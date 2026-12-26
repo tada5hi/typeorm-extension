@@ -3,6 +3,7 @@ import type { DataSourceOptions } from 'typeorm';
 import {
     afterAll,
     beforeAll,
+    beforeEach,
     describe,
     expect,
     it,
@@ -13,6 +14,8 @@ import {
     dropDatabase,
     hasDatabase,
 } from '../../../src';
+import { MySQLConnectionFactory } from '../../../src/database/adapters';
+import { buildConnectionParams } from '../../../src/database/core';
 import { Role } from '../../data/entity/role';
 import { User } from '../../data/entity/user';
 import {
@@ -134,5 +137,85 @@ describe.runIf(driver && supportsDatabaseDrop(driver))(`src/database/methods (${
         } finally {
             await dropDatabase({ options: charsetOptions, ifExist: true });
         }
+    });
+});
+
+/**
+ * A new account has no entry in the server's caching_sha2_password cache, so
+ * its first login needs the full exchange: over plain TCP mysql2 (3.26+) then
+ * refuses to fetch the server's RSA key and closes the connection.
+ * mariadb has no caching_sha2_password.
+ */
+describe.runIf(driver === 'mysql')('src/database/methods authentication (mysql)', () => {
+    const username = 'typeorm_extension_auth';
+    const database = 'typeorm_extension_auth';
+
+    let dataSource : DataSource;
+
+    beforeAll(async () => {
+        dataSource = new DataSource(createIntegrationDataSourceOptions());
+        await dataSource.initialize();
+    });
+
+    beforeEach(async () => {
+        await dataSource.query(`DROP USER IF EXISTS '${username}'@'%'`);
+        await dataSource.query(`CREATE USER '${username}'@'%' IDENTIFIED WITH caching_sha2_password BY 'secret'`);
+        await dataSource.query(`GRANT ALL ON *.* TO '${username}'@'%'`);
+    });
+
+    afterAll(async () => {
+        if (!dataSource?.isInitialized) {
+            return;
+        }
+
+        await dataSource.query(`DROP DATABASE IF EXISTS \`${database}\``);
+        await dataSource.query(`DROP USER IF EXISTS '${username}'@'%'`);
+        await dataSource.destroy();
+    });
+
+    function createOptions(extra: Record<string, unknown> = {}) {
+        return createIntegrationDataSourceOptions([], {
+            username,
+            password: 'secret',
+            database,
+            extra,
+        });
+    }
+
+    it('should report the error which closed the connection', async () => {
+        const options = createOptions();
+
+        await expect(createDatabase({
+            options,
+            ifNotExist: true,
+            synchronize: false,
+        })).rejects.toMatchObject({ code: 'PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED' });
+
+        await expect(dropDatabase({
+            options,
+            ifExist: true,
+        })).rejects.toMatchObject({ code: 'PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED' });
+    });
+
+    it('should close a connection the driver has already closed', async () => {
+        const options = createOptions();
+        const connection = new MySQLConnectionFactory(options, buildConnectionParams(options)).create();
+
+        await expect(connection.execute('SELECT 1')).rejects.toThrow();
+        await expect(connection.close()).resolves.toBeUndefined();
+    });
+
+    it('should log in with a pinned server key', async () => {
+        const [row] = await dataSource.query('SHOW STATUS LIKE \'Caching_sha2_password_rsa_public_key\'');
+
+        await createDatabase({
+            options: createOptions({ serverPublicKey: row.Value }),
+            ifNotExist: true,
+            synchronize: false,
+        });
+
+        const rows = await dataSource.query('SHOW DATABASES LIKE ?', [database]);
+
+        expect(rows).toHaveLength(1);
     });
 });

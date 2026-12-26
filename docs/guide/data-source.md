@@ -192,6 +192,18 @@ const database = useEnv('database'); // 'test'
 - [`assertEnvDataSourceOptions`](./datasource-api-reference#assertenvdatasourceoptions)
 - [`pinTimezone`](./datasource-api-reference#pintimezone)
 
+## Driver options in `extra`
+
+`extra` is handed to the driver's native client as it is, by typeorm and by `createDatabase` / `dropDatabase`. The
+environment variable is `DB_DRIVER_EXTRA` (JSON). Two options of `mysql2` are worth knowing:
+
+- `serverPublicKey`: the server's RSA key, for a login without TLS. See
+  [Troubleshooting](./troubleshooting#public-key-retrieval-not-allowed-when-you-connect-to-mysql).
+- `noBackslashEscapes: true` (`mysql2` 3.25+): for servers that may run in the SQL mode `NO_BACKSLASH_ESCAPES`. By
+  default `mysql2` picks the escaping of query parameters by the mode the server last reported. With the option it
+  escapes them in a form that reads the same in either mode. That covers the lock name of
+  [`withDatabaseLock`](./locks#database-lock), but not identifiers.
+
 ## Multiple instances
 
 The library keeps data sources in a registry under an alias. Without an alias, the alias is `default`.
