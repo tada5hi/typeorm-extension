@@ -53,6 +53,7 @@ describe('src/database/error', () => {
     it.each([
         ['postgres', { code: '23505' }, UNIQUE],
         ['postgres', { code: '23503' }, FOREIGN_KEY],
+        ['postgres 18', { code: '23001' }, FOREIGN_KEY],
         ['postgres', { code: '40P01' }, LOCK],
         ['postgres', { code: '40001' }, LOCK],
         ['postgres', { code: '55P03' }, LOCK],
@@ -100,6 +101,10 @@ describe('src/database/error', () => {
         ],
         ['mssql', { code: 'EREQUEST', number: 1205 }, LOCK],
         ['mssql', { code: 'EREQUEST', number: 1222 }, LOCK],
+        // raised by the client, not the server: no number. A request timeout is
+        // no proof the server gave up, so it is not server error 1222.
+        ['mssql', { code: 'ETIMEOUT', number: undefined }, NONE],
+        ['mssql', { code: 'ECANCEL', number: undefined }, NONE],
         ['oracle', { code: 'ORA-00001', errorNum: 1 }, UNIQUE],
         ['oracle', { errorNum: 1 }, UNIQUE],
         ['oracle', { code: 'ORA-02291', errorNum: 2291 }, FOREIGN_KEY],
@@ -205,6 +210,8 @@ describe('src/database/error', () => {
             [{ code: 'ER_DUP_ENTRY', errno: 1062 }, 'ER_DUP_ENTRY'],
             [{ code: 'SQLITE_CONSTRAINT_UNIQUE' }, 'SQLITE_CONSTRAINT_UNIQUE'],
             [{ code: 'EREQUEST', number: 2627 }, '2627'],
+            [{ code: 'ETIMEOUT', number: undefined }, 'ETIMEOUT'],
+            [{ code: 'ECANCEL', number: undefined }, 'ECANCEL'],
             [{ code: 'ORA-00001', errorNum: 1 }, 'ORA-00001'],
             [{ errorNum: 1 }, '1'],
             [{ code: 11000 }, '11000'],
