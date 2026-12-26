@@ -18,6 +18,20 @@
 * add create database  template support for postgres ([#1244](https://github.com/tada5hi/typeorm-extension/issues/1244)) ([d4d66d3](https://github.com/tada5hi/typeorm-extension/commit/d4d66d3eeb4477dcc15eacf2bbf4549f36906c01)), closes [#1226](https://github.com/tada5hi/typeorm-extension/issues/1226)
 * **postgres:** allow schema creation for postgres ([#1247](https://github.com/tada5hi/typeorm-extension/issues/1247)) ([986ff58](https://github.com/tada5hi/typeorm-extension/commit/986ff5883865a01c3a57ad742197e08aae80fbc7))
 
+## [4.9.0](https://github.com/tada5hi/typeorm-extension/compare/v4.8.0...v4.9.0) (2026-12-26)
+
+
+### Features
+
+* add runInTransaction, reject instead of committing an aborted transaction ([#1547](https://github.com/tada5hi/typeorm-extension/issues/1547)) ([3432e2f](https://github.com/tada5hi/typeorm-extension/commit/3432e2f95b5f2da2098e9228571e3cd83c252f55)), refs [#1542](https://github.com/tada5hi/typeorm-extension/issues/1542)
+
+
+### Bug Fixes
+
+* **deps:** bump the minorandpatch group across 1 directory with 13 updates ([#1545](https://github.com/tada5hi/typeorm-extension/issues/1545)) ([006b149](https://github.com/tada5hi/typeorm-extension/commit/006b149aacc8e18f7c7267f9fc9d85e22489c527))
+* recognise postgres 18 restrict violations and report why mysql closed a connection ([#1546](https://github.com/tada5hi/typeorm-extension/issues/1546)) ([717d2cd](https://github.com/tada5hi/typeorm-extension/commit/717d2cd0be8f4fa416c6d9ef380e00c050e0c667))
+* refuse to go on after a deadlock ended the transaction, and report the failure as cause ([#1550](https://github.com/tada5hi/typeorm-extension/issues/1550)) ([4a524e7](https://github.com/tada5hi/typeorm-extension/commit/4a524e7a9edcfd691869f2f86bc2fb3bbc0b2037))
+
 ## [4.8.0](https://github.com/tada5hi/typeorm-extension/compare/v4.7.0...v4.8.0) (2026-12-07)
 
 
