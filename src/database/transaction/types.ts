@@ -16,3 +16,18 @@ export type TransactionOptions = {
      */
     strict?: boolean,
 };
+
+/**
+ * Internal, not part of the barrel.
+ */
+export type StatementWatch = {
+    /**
+     * The failure which aborted the transaction, if it is aborted.
+     */
+    failure?: unknown,
+    /**
+     * The transaction is over on the server.
+     */
+    ended: boolean,
+    stop: () => void,
+};

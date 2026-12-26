@@ -2,7 +2,8 @@ import type { DataSource, DataSourceOptions, EntityManager } from 'typeorm';
 import { InstanceChecker } from 'typeorm';
 import { DriverError } from '../../errors';
 import { readDatabaseErrorCode } from '../error';
-import type { TransactionOptions } from './types';
+import type { StatementWatch, TransactionOptions } from './types';
+import { DRIVERS_ABORTING, TRANSACTION_ABORTED, watchStatements } from './watch';
 
 /**
  * Drivers which can not isolate a transaction: typeorm runs the sqlite family
@@ -21,22 +22,11 @@ const DRIVERS_NOT_ISOLATED : DataSourceOptions['type'][] = [
 ];
 
 /**
- * Drivers on which a failed statement aborts the transaction. postgres then
- * answers a COMMIT with a rollback instead of an error.
- */
-const DRIVERS_ABORTING : DataSourceOptions['type'][] = ['postgres', 'aurora-postgres', 'cockroachdb'];
-
-/**
  * Drivers typeorm has no savepoints for. It would end the open transaction
  * instead: a refused nesting rolls it back on sap, and on spanner the nested
  * commit commits it.
  */
 const DRIVERS_WITHOUT_SAVEPOINT : DataSourceOptions['type'][] = ['sap', 'spanner'];
-
-/**
- * in_failed_sql_transaction
- */
-const TRANSACTION_ABORTED = '25P02';
 
 export function isTransactionIsolated(type: DataSourceOptions['type']) : boolean {
     return !DRIVERS_NOT_ISOLATED.includes(type);
@@ -44,7 +34,7 @@ export function isTransactionIsolated(type: DataSourceOptions['type']) : boolean
 
 /**
  * Open a transaction (a savepoint, if one is already open on the manager)
- * and refuse to commit it after a failed statement aborted it.
+ * and refuse to commit it after a failed statement aborted or ended it.
  */
 export async function openTransaction<O>(
     manager: EntityManager,
@@ -53,13 +43,26 @@ export async function openTransaction<O>(
     const probe = DRIVERS_ABORTING.includes(manager.dataSource.options.type) &&
         !manager.queryRunner?.isTransactionActive;
 
+    let watch : StatementWatch | undefined;
     let finished = false;
 
     try {
         return await manager.transaction(async (transaction) => {
-            const output = await fn(transaction);
+            watch = watchStatements(transaction);
+
+            let output : O;
+
+            try {
+                output = await fn(transaction);
+            } finally {
+                watch?.stop();
+            }
 
             finished = true;
+
+            if (watch?.ended) {
+                throw DriverError.transactionAborted(watch.failure);
+            }
 
             // A savepoint needs no probe: its release fails when aborted.
             if (probe) {
@@ -71,7 +74,7 @@ export async function openTransaction<O>(
     } catch (e) {
         // An error of fn itself is the caller's, whatever its code is.
         if (finished && readDatabaseErrorCode(e) === TRANSACTION_ABORTED) {
-            throw DriverError.transactionAborted(e);
+            throw DriverError.transactionAborted(watch?.failure ?? e);
         }
 
         throw e;
@@ -84,15 +87,18 @@ export async function openTransaction<O>(
  *
  * On postgres and cockroachdb a failed statement aborts the transaction, and
  * postgres answers the commit with a rollback nobody reports. The helper
- * rejects there, also when the callback caught the error. Elsewhere a failed
- * statement usually undoes only itself, and the other writes are committed.
+ * rejects there, also when the callback caught the error. The same holds for
+ * a deadlock on mysql and mariadb, which ends the transaction: further
+ * statements of the callback are refused, as they would be stored outside of
+ * it. Elsewhere a failed statement usually undoes only itself, and the other
+ * writes are committed.
  *
  * A transaction open on the entity manager is joined: the callback runs in
  * it, and only the call which opened it commits, checks or rolls back. Pass
  * `join: false` to nest a savepoint, which confines a failure.
  *
- * @throws DriverError if a failed statement aborted the transaction (the
- * database error is the `cause`), and on a driver whose connections can not
+ * @throws DriverError if a failed statement aborted the transaction (its
+ * error is the `cause`), and on a driver whose connections can not
  * isolate a transaction (the sqlite family, mongodb), unless `strict` is false:
  * no transaction is opened then, and `join` has no effect.
  * @throws DriverError for `join: false` in an open transaction on sap and

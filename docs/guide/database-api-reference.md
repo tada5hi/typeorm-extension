@@ -516,8 +516,8 @@ With `onLocked: 'nowait'` a locked row fails the call at once with the driver's 
   a transaction is opened, unless `strict` is `false`: then `fn` runs without a lock (on mongodb without a transaction
   either).
 - `DriverError` for `onLocked` on mssql, which typeorm would ignore.
-- `DriverError` when `fn` returned although a failed statement aborted the transaction (postgres, cockroachdb), if this
-  call opened it, see
+- `DriverError` when `fn` returned although a failed statement aborted the transaction (postgres, cockroachdb; mysql and
+  mariadb: a deadlock), if this call opened it, see
   [runInTransaction](#runintransaction).
 - `OptionsError` when `where` looks the row up through a relation (a nested object such as `{ owner: { id } }`): the
   join would lock the related rows as well. A find operator on the relation (`{ owner: Equal(id) }`, `IsNull()`)
@@ -555,8 +555,9 @@ opened it: a transaction opened through typeorm's own `transaction()` is not che
 
 **Throws**
 
-- `DriverError` when `fn` returned although a failed statement aborted the transaction (postgres, cockroachdb). The
-  database error (`25P02`) is the `cause`, and nothing is stored. An error `fn` throws is rethrown unchanged.
+- `DriverError` when `fn` returned although a failed statement aborted the transaction (postgres, cockroachdb) or a
+  deadlock ended it (mysql, mariadb). The error of that statement is the `cause`, and nothing is stored. After a
+  deadlock, further statements of `fn` are refused with the same error. An error `fn` throws is rethrown unchanged.
 - `DriverError` for the sqlite drivers and mongodb, before `fn` is called, unless `strict` is `false`: then no
   transaction is opened and `join` has no effect. An entity manager already in a transaction stays in it.
 - `DriverError` for `join: false` in an open transaction on sap and spanner, before `fn` is called: typeorm has no

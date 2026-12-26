@@ -1,4 +1,4 @@
-import type { DataSource, EntityManager } from 'typeorm';
+import type { DataSource, EntityManager, QueryRunner } from 'typeorm';
 import { DataSource as TypeORMDataSource } from 'typeorm';
 import {
     afterAll,
@@ -10,6 +10,7 @@ import {
 } from 'vitest';
 import {
     DriverError,
+    isDatabaseLockConflictError,
     isDatabaseUniqueViolationError,
     readDatabaseErrorCode,
     runInTransaction,
@@ -19,6 +20,7 @@ import { ConstraintParent } from '../../data/entity/constraint-parent';
 import {
     abortsFailedTransaction,
     createIntegrationDataSourceOptions,
+    endsTransactionOnDeadlock,
     supportsTransaction,
     useIntegrationDriver,
 } from '../../data/typeorm/integration';
@@ -48,6 +50,11 @@ async function insertDuplicateAndCatch(manager: EntityManager) : Promise<void> {
             throw e;
         }
     }
+}
+
+// in an aborted transaction the insert fails for that reason instead
+async function insertDuplicateAndIgnore(manager: EntityManager) : Promise<void> {
+    await insertDuplicate(manager).catch(() => undefined);
 }
 
 describe.runIf(supportsTransaction(driver))(`src/database/transaction (${driver})`, () => {
@@ -117,7 +124,7 @@ describe.runIf(supportsTransaction(driver))(`src/database/transaction (${driver}
     describe.runIf(abortsFailedTransaction(driver))('with a statement failure aborting the transaction', () => {
         function expectAborted(error: unknown) {
             expect(error).toBeInstanceOf(DriverError);
-            expect(readDatabaseErrorCode((error as DriverError).cause)).toEqual('25P02');
+            expect(isDatabaseUniqueViolationError((error as DriverError).cause)).toBe(true);
         }
 
         it('should reject if the callback caught the failure', async () => {
@@ -151,6 +158,29 @@ describe.runIf(supportsTransaction(driver))(`src/database/transaction (${driver}
             expectAborted(await capture(runInTransaction(dataSource, async (manager) => {
                 await runInTransaction(manager, insertDuplicate).catch(() => undefined);
             })));
+        });
+
+        it('should name the failure which aborted the transaction, not one a savepoint confined', async () => {
+            const error = await capture(runInTransaction(dataSource, async (manager) => {
+                await runInTransaction(manager, insertDuplicate, { join: false }).catch(() => undefined);
+                await manager.query('SELECT * FROM typeorm_extension_missing_table').catch(() => undefined);
+                await insertDuplicateAndIgnore(manager);
+            }));
+
+            expect(error).toBeInstanceOf(DriverError);
+            expect(readDatabaseErrorCode((error as DriverError).cause)).toEqual('42P01');
+        });
+
+        it('should store nothing after a savepoint in the aborted transaction', async () => {
+            // typeorm rolls back the whole transaction when SAVEPOINT fails
+            const error = await capture(runInTransaction(dataSource, async (manager) => {
+                await insertDuplicateAndCatch(manager);
+                await runInTransaction(manager, async () => undefined, { join: false }).catch(() => undefined);
+                await manager.insert(ConstraintParent, { id: 4, name: 'after' }).catch(() => undefined);
+            }));
+
+            expectAborted(error);
+            expect(await readNames()).toEqual(['a', 'b']);
         });
 
         it('should reject a nested call which caught the failure, and keep the outer usable', async () => {
@@ -190,6 +220,108 @@ describe.runIf(supportsTransaction(driver))(`src/database/transaction (${driver}
         });
 
         expect(await readNames()).toEqual(['a1', 'b']);
+    });
+
+    describe.runIf(endsTransactionOnDeadlock(driver))('with a deadlock', () => {
+        // Two calls update rows 1 and 2 in opposite order. The victim catches
+        // the error and goes on writing. Resolves the victims' errors.
+        async function runDeadlock(
+            sources: [DataSource | EntityManager, DataSource | EntityManager],
+            cross: (manager: EntityManager, fn: (manager: EntityManager) => Promise<void>) => Promise<void>,
+        ) : Promise<unknown[]> {
+            const locked = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+
+            const run = (index: number) => runInTransaction(sources[index], async (manager) => {
+                await manager.update(ConstraintParent, { id: index + 1 }, { name: `${index}-first` });
+                locked[index].resolve();
+                await locked[1 - index].promise;
+
+                try {
+                    await cross(manager, async (inner) => {
+                        await inner.update(ConstraintParent, { id: 2 - index }, { name: `${index}-second` });
+                    });
+                } catch {
+                    await manager.insert(ConstraintParent, { id: 10 + index, name: `${index}-after` }).catch(() => undefined);
+                }
+            });
+
+            const results = await Promise.allSettled([run(0), run(1)]);
+
+            return results.flatMap((result) => (result.status === 'rejected' ? [result.reason] : []));
+        }
+
+        async function expectWinnerOnly(errors: unknown[]) {
+            expect(errors).toHaveLength(1);
+
+            if (driver !== 'mssql') {
+                // mssql refuses the commit by itself
+                expect(errors[0]).toBeInstanceOf(DriverError);
+                expect(isDatabaseLockConflictError((errors[0] as DriverError).cause)).toBe(true);
+            }
+
+            const names = await readNames();
+            const winner = names[0].charAt(0);
+
+            expect(names.sort()).toEqual([`${winner}-first`, `${winner}-second`]);
+        }
+
+        it('should store nothing of a victim which caught the error', async () => {
+            const errors = await runDeadlock([dataSource, dataSource], (manager, fn) => fn(manager));
+
+            await expectWinnerOnly(errors);
+        });
+
+        // On postgres the savepoint confines the deadlock, so the victim goes on.
+        it.runIf(driver === 'mysql' || driver === 'mariadb')('should end the outer transaction with a nested one', async () => {
+            const runners : QueryRunner[] = [dataSource.createQueryRunner(), dataSource.createQueryRunner()];
+
+            try {
+                const errors = await runDeadlock(
+                    [runners[0].manager, runners[1].manager],
+                    (manager, fn) => runInTransaction(manager, fn, { join: false }),
+                );
+
+                await expectWinnerOnly(errors);
+
+                // the query runners are usable afterwards
+                for (const [index, runner] of runners.entries()) {
+                    expect(runner.isTransactionActive).toBe(false);
+
+                    await runInTransaction(runner.manager, async (manager) => {
+                        await manager.insert(ConstraintParent, { id: 20 + index, name: `later-${index}` });
+                    });
+                    await expect(runInTransaction(runner.manager, async (manager) => {
+                        await manager.insert(ConstraintParent, { id: 30, name: 'rolled back' });
+
+                        throw new Error('boom');
+                    })).rejects.toThrow('boom');
+                }
+            } finally {
+                await Promise.all(runners.map((runner) => runner.release()));
+            }
+
+            const names = await readNames();
+
+            expect(names).toHaveLength(4);
+            expect(names).toEqual(expect.arrayContaining(['later-0', 'later-1']));
+        });
+
+        it.runIf(driver === 'mariadb')('should store nothing after a snapshot conflict', async () => {
+            const error = await capture(runInTransaction(dataSource, async (manager) => {
+                await manager.insert(ConstraintParent, { id: 3, name: 'before' });
+                expect(await manager.count(ConstraintParent)).toBe(3);
+
+                // another connection changes a row of the snapshot
+                await dataSource.getRepository(ConstraintParent).update({ id: 1 }, { name: 'other' });
+
+                await manager.update(ConstraintParent, { id: 1 }, { name: 'mine' }).catch(() => undefined);
+                await manager.insert(ConstraintParent, { id: 4, name: 'after' }).catch(() => undefined);
+            }));
+
+            expect(error).toBeInstanceOf(DriverError);
+            expect(readDatabaseErrorCode((error as DriverError).cause)).toEqual('ER_CHECKREAD');
+            expect(await readNames()).toEqual(['other', 'b']);
+        });
     });
 
     it('should not roll back by itself if a joined call throws', async () => {

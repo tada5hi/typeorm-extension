@@ -109,8 +109,8 @@ describe('src/database/transaction (drivers without savepoints)', () => {
 describe('src/database/transaction (server drivers, faked runner)', () => {
     // A failed probe which is no aborted transaction can not be provoked on a
     // real server on demand, so the query of a real postgres runner is faked.
-    function create(respond: (sql: string) => unknown) {
-        const dataSource = new DataSource({ type: 'postgres', host: '127.0.0.1' });
+    function create(respond: (sql: string) => unknown, type: 'postgres' | 'mysql' = 'postgres') {
+        const dataSource = new DataSource({ type, host: '127.0.0.1' });
         const statements : string[] = [];
         const { createQueryRunner } = dataSource;
 
@@ -170,5 +170,44 @@ describe('src/database/transaction (server drivers, faked runner)', () => {
             throw error;
         })).rejects.toBe(error);
         expect(statements).toEqual(['START TRANSACTION', 'ROLLBACK']);
+    });
+
+    it('should send nothing after the server ended the transaction', async () => {
+        const deadlock = Object.assign(new Error('Deadlock found'), { code: 'ER_LOCK_DEADLOCK' });
+        const { dataSource, statements } = create((sql) => {
+            if (sql === 'UPDATE') {
+                throw deadlock;
+            }
+
+            return [];
+        }, 'mysql');
+        const queryRunner = dataSource.createQueryRunner();
+
+        const error = await runInTransaction(queryRunner.manager, async (manager) => {
+            await runInTransaction(manager, (nested) => nested.query('UPDATE'), { join: false }).catch(() => undefined);
+            await expect(manager.query('INSERT')).rejects.toBeInstanceOf(DriverError);
+        }).catch((e) => e);
+
+        expect(error).toBeInstanceOf(DriverError);
+        expect(error.cause).toBe(deadlock);
+        expect(statements).toEqual(['START TRANSACTION', 'SAVEPOINT typeorm_1', 'UPDATE', 'ROLLBACK']);
+
+        // the query runner is no longer watched
+        expect(queryRunner.isTransactionActive).toBe(false);
+        await queryRunner.query('SELECT 2');
+        expect(statements.at(-1)).toEqual('SELECT 2');
+    });
+
+    it('should rethrow a deadlock the callback did not catch as it is', async () => {
+        const deadlock = Object.assign(new Error('Deadlock found'), { code: 'ER_LOCK_DEADLOCK' });
+        const { dataSource } = create((sql) => {
+            if (sql === 'UPDATE') {
+                throw deadlock;
+            }
+
+            return [];
+        }, 'mysql');
+
+        await expect(runInTransaction(dataSource, (manager) => manager.query('UPDATE'))).rejects.toBe(deadlock);
     });
 });
