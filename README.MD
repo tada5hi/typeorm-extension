@@ -78,8 +78,36 @@ await withDatabaseLock(dataSource, 'migrations', async () => {
 });
 ```
 
+### With NestJS
+
+No module to register: the helpers take the `DataSource` which `@nestjs/typeorm` injects.
+
+```typescript
+@Injectable()
+export class OrdersService {
+    constructor(
+        private readonly dataSource: DataSource,
+        private readonly payments: PaymentsService,
+    ) {}
+
+    async place(reference: string, price: number) {
+        // a declined card takes the order with it
+        return runInTransaction(this.dataSource, async (manager) => {
+            const order = await manager.save(manager.create(Order, { reference }));
+            await this.payments.charge(manager, order.id, price);
+
+            return order;
+        });
+    }
+}
+```
+
+The [NestJS recipe](https://typeorm-extension.tada5hi.net/guide/recipes/nestjs) adds migrations which run once although
+several replicas start, a `409` for a duplicate key, and seeding.
+
 **Table of Contents**
 - [Why typeorm-extension?](#why-typeorm-extension)
+  - [With NestJS](#with-nestjs)
 - [Installation](#installation)
 - [Documentation](#documentation)
 - [Usage](#usage)

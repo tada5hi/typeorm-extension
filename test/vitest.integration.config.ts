@@ -24,6 +24,8 @@ export default defineConfig({
         }),
     ],
     oxc: false,
+    // the docs show the files of test/data/nestjs, which import the package by name
+    resolve: { alias: { 'typeorm-extension': path.resolve(import.meta.dirname, '../src/index.ts') } },
     test: {
         globals: false,
         root: path.resolve(import.meta.dirname, '..'),
