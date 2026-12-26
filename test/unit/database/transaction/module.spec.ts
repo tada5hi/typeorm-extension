@@ -1,4 +1,4 @@
-import type { DataSourceOptions } from 'typeorm';
+import type { DataSourceOptions, EntityManager } from 'typeorm';
 import { DataSource } from 'typeorm';
 import {
     afterEach,
@@ -77,6 +77,32 @@ describe('src/database/transaction', () => {
         ['mongodb', false],
     ] as [DataSourceOptions['type'], boolean][])('should know whether %s isolates a transaction', (type, expected) => {
         expect(isTransactionIsolated(type)).toBe(expected);
+    });
+});
+
+describe('src/database/transaction (drivers without savepoints)', () => {
+    // The clients of both are not installed, so the open manager is faked.
+    function createOpenManager(type: DataSourceOptions['type']) {
+        const transaction = vi.fn();
+        const manager = {
+            dataSource: { options: { type } },
+            queryRunner: { isTransactionActive: true },
+            transaction,
+        } as unknown as EntityManager;
+
+        return { manager, transaction };
+    }
+
+    it.each(['sap', 'spanner'] as const)('should refuse to nest on %s without touching the open transaction', async (type) => {
+        const { manager, transaction } = createOpenManager(type);
+        const fn = vi.fn();
+
+        await expect(runInTransaction(manager, fn, { join: false })).rejects.toBeInstanceOf(DriverError);
+
+        expect(transaction).not.toHaveBeenCalled();
+        expect(fn).not.toHaveBeenCalled();
+
+        await expect(runInTransaction(manager, async () => 'joined')).resolves.toEqual('joined');
     });
 });
 

@@ -576,7 +576,7 @@ await runInTransaction(dataSource, async (manager) => {
 | Option   | Type      | Default | Description                                                                                                         |
 |----------|-----------|---------|---------------------------------------------------------------------------------------------------------------------|
 | `join`   | `boolean` | `true`  | Join a transaction open on the entity manager. `false` nests a savepoint, which confines a failure.                 |
-| `strict` | `boolean` | `true`  | Throw a `DriverError` on sqlite drivers and mongodb. `false` runs `fn` without a transaction there (e.g. in tests). |
+| `strict` | `boolean` | `true`  | Throw a `DriverError` on sqlite drivers and mongodb. `false` runs `fn` without opening one there (e.g. in tests). |
 
 ### Error Classification
 

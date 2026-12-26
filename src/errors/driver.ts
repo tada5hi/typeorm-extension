@@ -29,6 +29,10 @@ export class DriverError extends TypeormExtensionError {
         return new DriverError(`The connections of the driver ${driverName} can not isolate a transaction.`);
     }
 
+    static savepointNotSupported(driverName: string) {
+        return new DriverError(`Nested transactions (savepoints) are not supported for the driver ${driverName}.`);
+    }
+
     static transactionAborted(cause: unknown) {
         return new DriverError(
             'The transaction can not be committed: a failed statement aborted it, and it has been rolled back.',

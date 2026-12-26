@@ -120,8 +120,8 @@ export function supportsTransaction(driver?: IntegrationDriver) : boolean {
 }
 
 /**
- * Whether a failed statement aborts the whole transaction, so a commit
- * is answered with a rollback.
+ * Whether any failed statement aborts the whole transaction, so a commit
+ * is answered with a rollback (elsewhere only some do, e.g. a deadlock on mssql).
  */
 export function abortsFailedTransaction(driver?: IntegrationDriver) : boolean {
     return driver === 'postgres' || driver === 'cockroachdb';

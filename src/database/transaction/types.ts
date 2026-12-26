@@ -10,7 +10,7 @@ export type TransactionOptions = {
     /**
      * Throw a DriverError on a driver whose connections can not isolate a
      * transaction (e.g. better-sqlite3). Set to false to run the callback
-     * without a transaction there instead.
+     * without opening a transaction there instead.
      *
      * default: true
      */

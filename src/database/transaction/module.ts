@@ -27,6 +27,13 @@ const DRIVERS_NOT_ISOLATED : DataSourceOptions['type'][] = [
 const DRIVERS_ABORTING : DataSourceOptions['type'][] = ['postgres', 'aurora-postgres', 'cockroachdb'];
 
 /**
+ * Drivers typeorm has no savepoints for. It would end the open transaction
+ * instead: a refused nesting rolls it back on sap, and on spanner the nested
+ * commit commits it.
+ */
+const DRIVERS_WITHOUT_SAVEPOINT : DataSourceOptions['type'][] = ['sap', 'spanner'];
+
+/**
  * in_failed_sql_transaction
  */
 const TRANSACTION_ABORTED = '25P02';
@@ -86,7 +93,10 @@ export async function openTransaction<O>(
  *
  * @throws DriverError if a failed statement aborted the transaction (the
  * database error is the `cause`), and on a driver whose connections can not
- * isolate a transaction (the sqlite family, mongodb), unless `strict` is false.
+ * isolate a transaction (the sqlite family, mongodb), unless `strict` is false:
+ * no transaction is opened then, and `join` has no effect.
+ * @throws DriverError for `join: false` in an open transaction on sap and
+ * spanner, which have no savepoints in typeorm.
  */
 export async function runInTransaction<O>(
     source: DataSource | EntityManager,
@@ -104,8 +114,14 @@ export async function runInTransaction<O>(
         return fn(manager);
     }
 
-    if (manager.queryRunner?.isTransactionActive && options.join !== false) {
-        return fn(manager);
+    if (manager.queryRunner?.isTransactionActive) {
+        if (options.join !== false) {
+            return fn(manager);
+        }
+
+        if (DRIVERS_WITHOUT_SAVEPOINT.includes(type)) {
+            throw DriverError.savepointNotSupported(type);
+        }
     }
 
     return openTransaction(manager, fn);

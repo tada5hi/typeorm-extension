@@ -211,11 +211,14 @@ await runInTransaction(dataSource, async (manager) => {
 - Catch the error outside the nested call, not inside its callback.
 - A joined call does not commit or roll back by itself. If you catch its error, its writes stay part of the outer
   transaction, which on postgres and cockroachdb still rejects if a statement failed.
-- The check costs one `SELECT 1` per transaction, on postgres and cockroachdb only.
+- Only the call which opened the transaction checks it. When you pass the manager of typeorm's own `transaction()`, the
+  helpers join it and nothing checks its commit.
+- The check costs one `SELECT 1` per transaction, on the postgres family only (postgres, cockroachdb, aurora-postgres).
+- `join: false` throws a `DriverError` inside an open transaction on sap and spanner, where typeorm has no savepoints.
 - `better-sqlite3` and the other sqlite drivers share one connection, so a transaction would mix with whatever else
   runs on it, and typeorm has no transactions on mongodb. Both throw a `DriverError` before the callback is called.
-  Pass `{ strict: false }` to run the callback without a transaction there, for example in a test suite: a throw then
-  does not undo earlier writes.
+  Pass `{ strict: false }` to run the callback without opening one there, for example in a test suite: a throw then
+  does not undo earlier writes. A manager already in a transaction stays in it, also with `join: false`.
 
 For the options, see [runInTransaction](./database-api-reference#runintransaction) and
 [TransactionOptions](./database-api-reference#transactionoptions).
@@ -226,4 +229,4 @@ For the options, see [runInTransaction](./database-api-reference#runintransactio
 |--------------------|-----------------------------------------------------------------------------------------------------------------------|
 | `withDatabaseLock` | `postgres`, `mysql`, `mariadb` (otherwise throws, or runs unlocked if not `strict`)                                   |
 | `withLockedEntity` | `postgres`, `cockroachdb`, `mysql`, `mariadb`, `oracle`, `mssql` (otherwise throws, or runs unlocked if not `strict`) |
-| `runInTransaction` | all but the sqlite family and `mongodb` (otherwise throws, or runs without a transaction if not `strict`)                |
+| `runInTransaction` | all but the sqlite family and `mongodb` (otherwise throws, or runs without opening one if not `strict`)                  |

@@ -42,7 +42,7 @@ Not every driver can do everything, so `test/data/typeorm/integration.ts` expose
 | `supportsDatabaseLock` | everything but postgres/mysql/mariadb | `withDatabaseLock` refuses them with a `DriverError` (cockroachdb's advisory locks are no-ops) |
 | `supportsRowLock` | mongodb | `withLockedEntity` refuses it with a `DriverError` (typeorm emits no row lock there) |
 | `supportsTransaction` | mongodb | `runInTransaction` refuses it |
-| `abortsFailedTransaction` | all but postgres/cockroachdb | a failed statement leaves the transaction usable |
+| `abortsFailedTransaction` | all but postgres/cockroachdb | the duplicate key of the spec leaves the transaction usable |
 | `supportsSelfCascade` | mssql, mongodb | mssql refuses a self-referencing `ON DELETE CASCADE` |
 | `supportsSearchSchema` | all but postgres/cockroachdb/mssql | no `driver.searchSchema` |
 | `supportsSearchPathOption` | all but postgres | no `search_path` option |

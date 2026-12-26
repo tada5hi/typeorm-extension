@@ -51,7 +51,8 @@ export function isRowLockSupported(
  * the callback returns, or null (without calling it) when no row matches.
  * A throw rolls the transaction back. On postgres and cockroachdb the call
  * also rejects when the callback caught the error of a failed statement,
- * since that aborted the transaction (see runInTransaction).
+ * since that aborted the transaction (see runInTransaction). Only the call
+ * which opened the transaction checks that, not one which joined it.
  *
  * An entity manager already in a transaction is reused, so nested calls lock
  * within the outer transaction.

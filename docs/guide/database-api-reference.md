@@ -516,7 +516,8 @@ With `onLocked: 'nowait'` a locked row fails the call at once with the driver's 
   a transaction is opened, unless `strict` is `false`: then `fn` runs without a lock (on mongodb without a transaction
   either).
 - `DriverError` for `onLocked` on mssql, which typeorm would ignore.
-- `DriverError` when `fn` returned although a failed statement aborted the transaction (postgres, cockroachdb), see
+- `DriverError` when `fn` returned although a failed statement aborted the transaction (postgres, cockroachdb), if this
+  call opened it, see
   [runInTransaction](#runintransaction).
 - `OptionsError` when `where` looks the row up through a relation (a nested object such as `{ owner: { id } }`): the
   join would lock the related rows as well. A find operator on the relation (`{ owner: Equal(id) }`, `IsNull()`)
@@ -549,15 +550,17 @@ declare function runInTransaction<O>(
 
 An `EntityManager` which is already in a transaction is joined: `fn` runs in it, and only the call which opened the
 transaction commits it, checks it or rolls it back. With `join: false` a savepoint is nested instead, so a failure
-inside does not reach the outer transaction. sap has no savepoints in typeorm, so `join: false` fails there inside an
-open transaction.
+inside does not reach the outer transaction. The check for an aborted transaction belongs to the call which
+opened it: a transaction opened through typeorm's own `transaction()` is not checked.
 
 **Throws**
 
 - `DriverError` when `fn` returned although a failed statement aborted the transaction (postgres, cockroachdb). The
   database error (`25P02`) is the `cause`, and nothing is stored. An error `fn` throws is rethrown unchanged.
-- `DriverError` for the sqlite drivers and mongodb, before `fn` is called, unless `strict` is `false`: then `fn` runs
-  without a transaction.
+- `DriverError` for the sqlite drivers and mongodb, before `fn` is called, unless `strict` is `false`: then no
+  transaction is opened and `join` has no effect. An entity manager already in a transaction stays in it.
+- `DriverError` for `join: false` in an open transaction on sap and spanner, before `fn` is called: typeorm has no
+  savepoints there. The open transaction is left as it is.
 
 ## `isDatabaseUniqueViolationError`
 
@@ -670,7 +673,7 @@ export type TransactionOptions = {
     join?: boolean,
     /**
      * Throw a DriverError on a driver whose connections can not isolate
-     * a transaction. Set to false to run fn without a transaction there.
+     * a transaction. Set to false to run fn without opening one there.
      *
      * default: true
      */
