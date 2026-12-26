@@ -9,6 +9,7 @@ import type {
 import { InstanceChecker } from 'typeorm';
 import { DriverError, OptionsError } from '../../errors';
 import { isObject } from '../../utils';
+import { openTransaction } from '../transaction/module';
 import type { EntityLockOptions } from './types';
 
 /**
@@ -48,7 +49,10 @@ export function isRowLockSupported(
  * is nowait, which rejects with the driver's error (see
  * isDatabaseLockConflictError). The helper does not save: it resolves what
  * the callback returns, or null (without calling it) when no row matches.
- * A throw rolls the transaction back.
+ * A throw rolls the transaction back. On postgres and cockroachdb the call
+ * also rejects when the callback caught the error of a failed statement,
+ * since that aborted the transaction (see runInTransaction). Only the call
+ * which opened the transaction checks that, not one which joined it.
  *
  * An entity manager already in a transaction is reused, so nested calls lock
  * within the outer transaction.
@@ -56,7 +60,7 @@ export function isRowLockSupported(
  * Supported for postgres, cockroachdb, mysql, mariadb, oracle and mssql.
  *
  * @throws DriverError on any other driver, unless `strict` is false,
- * and for `onLocked` on mssql.
+ * for `onLocked` on mssql, and if a failed statement aborted the transaction.
  * @throws OptionsError if `where` filters through a relation (a nested
  * object), since the join would lock the related rows too.
  */
@@ -118,5 +122,5 @@ export async function withLockedEntity<T extends ObjectLiteral, R>(
 
     // ponytail: typeorm's mongodb transaction() is a no-op, so not strict
     // means no lock and no rollback there.
-    return manager.transaction(run);
+    return openTransaction(manager, run);
 }

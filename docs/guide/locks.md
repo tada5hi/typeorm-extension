@@ -1,7 +1,8 @@
 # Locks
 
 This page covers two locks: a named advisory lock that lets one process at a time run a piece of work, and a row
-lock for a read-modify-write on a single entity.
+lock for a read-modify-write on a single entity. It also covers [`runInTransaction`](#transaction), for a transaction
+that is not about one locked row.
 
 ## Database Lock
 
@@ -128,7 +129,8 @@ instead (`{ owner: Equal(id) }`), which compares the join column.
   locked until the transaction ends.
 - The options of a nested call apply only to the row it locks, but its failure is the transaction's. On postgres and
   cockroachdb a failed statement (a `nowait` miss included) aborts the whole transaction, so catching the error inside
-  the callback does not let it carry on there.
+  the callback does not let it carry on there: the call which opened the transaction rejects with a `DriverError`. To
+  confine a failure you expect, nest [`runInTransaction`](#transaction) with `join: false`.
 - The second caller reading the row as the first left it assumes the default `READ COMMITTED`. In a transaction with
   a stricter isolation level postgres raises a serialization failure instead, which `isDatabaseLockConflictError`
   recognizes as well.
@@ -169,9 +171,62 @@ For the options, see [withLockedEntity](./database-api-reference#withlockedentit
 [EntityLockOptions](./database-api-reference#entitylockoptions) and
 [isRowLockSupported](./database-api-reference#isrowlocksupported).
 
+## Transaction
+
+`runInTransaction` runs a callback in a transaction and resolves what it returns. A throw rolls the transaction back.
+
+On postgres and cockroachdb a failed statement aborts the whole transaction. When the callback catches the error and
+returns, postgres answers the commit with a rollback, and typeorm's `transaction()` resolves although nothing was
+stored. `runInTransaction` rejects with a `DriverError` instead, and so does `withLockedEntity`. The `cause` is the
+database's error for the aborted transaction (`25P02`), not the error the callback caught. On the other
+drivers a failed statement usually undoes only itself, and the other writes are committed.
+
+An entity manager already in a transaction is joined by default. Pass `join: false` to nest a savepoint, so a failure
+can be caught without losing the outer transaction:
+
+```typescript
+import type { DataSource } from 'typeorm';
+import { isDatabaseUniqueViolationError, runInTransaction } from 'typeorm-extension';
+
+declare const dataSource: DataSource;
+declare class Order { id: number; }
+declare class Tag { name: string; }
+
+await runInTransaction(dataSource, async (manager) => {
+    await manager.insert(Order, { id: 1 });
+
+    try {
+        await runInTransaction(manager, async (nested) => {
+            await nested.insert(Tag, { name: 'new' });
+        }, { join: false });
+    } catch (e) {
+        // the tag exists already, the order is still stored
+        if (!isDatabaseUniqueViolationError(e)) {
+            throw e;
+        }
+    }
+});
+```
+
+- Catch the error outside the nested call, not inside its callback.
+- A joined call does not commit or roll back by itself. If you catch its error, its writes stay part of the outer
+  transaction, which on postgres and cockroachdb still rejects if a statement failed.
+- Only the call which opened the transaction checks it. When you pass the manager of typeorm's own `transaction()`, the
+  helpers join it and nothing checks its commit.
+- The check costs one `SELECT 1` per transaction, on the postgres family only (postgres, cockroachdb, aurora-postgres).
+- `join: false` throws a `DriverError` inside an open transaction on sap and spanner, where typeorm has no savepoints.
+- `better-sqlite3` and the other sqlite drivers share one connection, so a transaction would mix with whatever else
+  runs on it, and typeorm has no transactions on mongodb. Both throw a `DriverError` before the callback is called.
+  Pass `{ strict: false }` to run the callback without opening one there, for example in a test suite: a throw then
+  does not undo earlier writes. A manager already in a transaction stays in it, also with `join: false`.
+
+For the options, see [runInTransaction](./database-api-reference#runintransaction) and
+[TransactionOptions](./database-api-reference#transactionoptions).
+
 ## Driver support
 
 | Helper             | Drivers                                                                                                               |
 |--------------------|-----------------------------------------------------------------------------------------------------------------------|
 | `withDatabaseLock` | `postgres`, `mysql`, `mariadb` (otherwise throws, or runs unlocked if not `strict`)                                   |
 | `withLockedEntity` | `postgres`, `cockroachdb`, `mysql`, `mariadb`, `oracle`, `mssql` (otherwise throws, or runs unlocked if not `strict`) |
+| `runInTransaction` | all but the sqlite family and `mongodb` (otherwise throws, or runs without opening one if not `strict`)                  |

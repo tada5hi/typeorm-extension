@@ -1,0 +1,174 @@
+import type { DataSourceOptions, EntityManager } from 'typeorm';
+import { DataSource } from 'typeorm';
+import {
+    afterEach,
+    beforeEach,
+    describe,
+    expect,
+    it,
+    vi,
+} from 'vitest';
+import { DriverError, runInTransaction } from '../../../../src';
+import { isTransactionIsolated } from '../../../../src/database/transaction/module';
+import { Role } from '../../../data/entity/role';
+import { createDataSource, createDataSourceOptions } from '../../../data/typeorm/factory';
+
+describe('src/database/transaction', () => {
+    let dataSource : DataSource;
+
+    beforeEach(async () => {
+        dataSource = createDataSource({
+            ...createDataSourceOptions(),
+            synchronize: true,
+        });
+        await dataSource.initialize();
+    });
+
+    afterEach(async () => {
+        await dataSource.destroy();
+    });
+
+    it('should refuse a driver with one shared connection before calling the callback', async () => {
+        const fn = vi.fn();
+
+        await expect(runInTransaction(dataSource, fn)).rejects.toBeInstanceOf(DriverError);
+        await expect(runInTransaction(dataSource.manager, fn)).rejects.toBeInstanceOf(DriverError);
+
+        expect(fn).not.toHaveBeenCalled();
+    });
+
+    it('should run without a transaction if not strict', async () => {
+        const spy = vi.spyOn(dataSource.createQueryRunner(), 'startTransaction');
+
+        await expect(runInTransaction(dataSource, async (manager) => {
+            expect(manager).toBe(dataSource.manager);
+            await manager.insert(Role, { id: 1, name: 'kept' });
+
+            throw new Error('boom');
+        }, { strict: false })).rejects.toThrow('boom');
+
+        expect(spy).not.toHaveBeenCalled();
+        expect(await dataSource.getRepository(Role).countBy({ name: 'kept' })).toEqual(1);
+    });
+
+    it('should resolve what the callback returns', async () => {
+        await expect(runInTransaction(dataSource, async () => 'done', { strict: false }))
+            .resolves.toEqual('done');
+    });
+
+    it.each([
+        ['postgres', true],
+        ['aurora-postgres', true],
+        ['cockroachdb', true],
+        ['mysql', true],
+        ['mariadb', true],
+        ['aurora-mysql', true],
+        ['mssql', true],
+        ['oracle', true],
+        ['sap', true],
+        ['spanner', true],
+        ['better-sqlite3', false],
+        ['sqljs', false],
+        ['capacitor', false],
+        ['cordova', false],
+        ['expo', false],
+        ['nativescript', false],
+        ['react-native', false],
+        ['mongodb', false],
+    ] as [DataSourceOptions['type'], boolean][])('should know whether %s isolates a transaction', (type, expected) => {
+        expect(isTransactionIsolated(type)).toBe(expected);
+    });
+});
+
+describe('src/database/transaction (drivers without savepoints)', () => {
+    // The clients of both are not installed, so the open manager is faked.
+    function createOpenManager(type: DataSourceOptions['type']) {
+        const transaction = vi.fn();
+        const manager = {
+            dataSource: { options: { type } },
+            queryRunner: { isTransactionActive: true },
+            transaction,
+        } as unknown as EntityManager;
+
+        return { manager, transaction };
+    }
+
+    it.each(['sap', 'spanner'] as const)('should refuse to nest on %s without touching the open transaction', async (type) => {
+        const { manager, transaction } = createOpenManager(type);
+        const fn = vi.fn();
+
+        await expect(runInTransaction(manager, fn, { join: false })).rejects.toBeInstanceOf(DriverError);
+
+        expect(transaction).not.toHaveBeenCalled();
+        expect(fn).not.toHaveBeenCalled();
+
+        await expect(runInTransaction(manager, async () => 'joined')).resolves.toEqual('joined');
+    });
+});
+
+describe('src/database/transaction (server drivers, faked runner)', () => {
+    // A failed probe which is no aborted transaction can not be provoked on a
+    // real server on demand, so the query of a real postgres runner is faked.
+    function create(respond: (sql: string) => unknown) {
+        const dataSource = new DataSource({ type: 'postgres', host: '127.0.0.1' });
+        const statements : string[] = [];
+        const { createQueryRunner } = dataSource;
+
+        vi.spyOn(dataSource, 'createQueryRunner').mockImplementation((mode) => {
+            const runner = createQueryRunner.call(dataSource, mode);
+
+            vi.spyOn(runner, 'query').mockImplementation(async (sql: string) => {
+                statements.push(sql);
+
+                return respond(sql);
+            });
+
+            return runner;
+        });
+
+        return { dataSource, statements };
+    }
+
+    it('should probe once before the commit, in the opening call only', async () => {
+        const { dataSource, statements } = create(() => []);
+
+        await runInTransaction(dataSource, async (manager) => {
+            await runInTransaction(manager, async (joined) => {
+                expect(joined).toBe(manager);
+            });
+            await runInTransaction(manager, async () => undefined, { join: false });
+        });
+
+        expect(statements).toEqual([
+            'START TRANSACTION',
+            'SAVEPOINT typeorm_1',
+            'RELEASE SAVEPOINT typeorm_1',
+            'SELECT 1',
+            'COMMIT',
+        ]);
+    });
+
+    it('should rethrow any other failure of the probe as it is', async () => {
+        const error = new Error('Connection terminated unexpectedly');
+        const { dataSource, statements } = create((sql) => {
+            if (sql === 'SELECT 1') {
+                throw error;
+            }
+
+            return [];
+        });
+
+        await expect(runInTransaction(dataSource, async () => 'done')).rejects.toBe(error);
+        expect(statements).toEqual(['START TRANSACTION', 'SELECT 1', 'ROLLBACK']);
+    });
+
+    it('should rethrow the error of the callback as it is', async () => {
+        const error = Object.assign(new Error('aborted'), { code: '25P02' });
+        const { dataSource, statements } = create(() => []);
+
+        await expect(runInTransaction(dataSource, async () => {
+            throw error;
+        })).rejects.toBe(error);
+        expect(statements).toEqual(['START TRANSACTION', 'ROLLBACK']);
+    });
+});
