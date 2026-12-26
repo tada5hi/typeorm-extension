@@ -3,6 +3,7 @@ import {
     buildMySQLCreateDatabaseQuery,
     deriveMySQLCharacterSet,
 } from '../../../../src/database/core';
+import { executeDatabaseDrop } from '../../../../src/database/methods/execute';
 import { describe, expect, it } from 'vitest';
 import { MemoryDatabaseConnectionFactory } from '../../../data/database';
 
@@ -139,6 +140,31 @@ describe('src/database/core/mysql', () => {
             params: { database: 'app' },
             ifExist: true,
         })).rejects.toThrow('boom');
+    });
+
+    it('should report that a supplied connection is left without foreign key checks', async () => {
+        const statements : string[] = [];
+
+        // the caller goes on using its connection, so it has to know
+        await expect(executeDatabaseDrop('mysql', {
+            options: { type: 'mysql', database: 'app' },
+            ifExist: true,
+            connection: {
+                execute: async (statement: string) => {
+                    statements.push(statement);
+
+                    if (statement === 'SET FOREIGN_KEY_CHECKS=1;') {
+                        throw new Error('query timeout');
+                    }
+                },
+            },
+        })).rejects.toThrow('query timeout');
+
+        expect(statements).toEqual([
+            'SET FOREIGN_KEY_CHECKS=0;',
+            'DROP DATABASE IF EXISTS `app`',
+            'SET FOREIGN_KEY_CHECKS=1;',
+        ]);
     });
 
     it('should derive the character set from the collation', () => {

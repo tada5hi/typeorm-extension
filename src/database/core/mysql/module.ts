@@ -34,15 +34,23 @@ export class MySQLDialect implements IDatabaseDialect {
         return useDatabaseConnectionOnce(connection, async () => {
             await connection.execute(MYSQL_FOREIGN_KEY_CHECKS_OFF);
 
+            let output : unknown;
+
             try {
-                return await connection.execute(
+                output = await connection.execute(
                     buildMySQLDropDatabaseQuery(operation.params.database as string, operation.ifExist),
                 );
-            } finally {
-                // It only fails when the connection is gone, and the switch
-                // with it. That must not hide why the drop failed.
+            } catch (e) {
+                // must not hide why the drop failed
                 await connection.execute(MYSQL_FOREIGN_KEY_CHECKS_ON).catch(() => undefined);
+
+                throw e;
             }
+
+            // a supplied connection stays open, so its caller has to know if this fails
+            await connection.execute(MYSQL_FOREIGN_KEY_CHECKS_ON);
+
+            return output;
         });
     }
 }
