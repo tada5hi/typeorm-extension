@@ -45,7 +45,7 @@ different schemas, and every driver reports a duplicate key in its own way. type
 | **Migrations drift from the entities** | Noticed when the next generated migration suddenly contains unrelated changes. | `assertSchemaMatchesMetadata()` or `db drift` fails the deploy and lists the reconciling statements. |
 | **Repair migrations** | Rename statements differ per dialect, and a half-applied migration fails on the rerun. | `renameIndex`, `renameForeignKey`, `changeColumnType` check the current state first and return `false` when already applied. |
 | **Read-modify-write races** | Two requests read the same row, both pass the check, both write. | `withLockedEntity()` reads the row with a write lock (`FOR UPDATE`, `UPDLOCK` on mssql) inside a transaction. |
-| **A caught error in a transaction** | On postgres it aborted the transaction. typeorm's `transaction()` resolves, and nothing was stored. | `runInTransaction()` rejects, and `withLockedEntity()` does too. |
+| **A caught error in a transaction** | On postgres it aborted the transaction, and nothing is stored. After a deadlock on mysql only the later writes are. typeorm's `transaction()` resolves either way. | `runInTransaction()` rejects, and `withLockedEntity()` does too. |
 | **A failed write** | Read `code`, `number` or `errorNum`, on the error or on its `driverError`, depending on the driver. | `isDatabaseUniqueViolationError(e)` and its siblings know where each driver puts the vendor code. |
 | **Development and test data** | Ad-hoc scripts that insert rows and break on the second run. | Seeder classes and factories, run by `seed run`, optionally tracked so each seeder runs once. |
 | **Finding the DataSource** | Every script imports and initializes its own instance. | `data-source.ts` is discovered, and `useDataSource()` initializes it lazily, per alias. |
@@ -556,7 +556,7 @@ transaction at all, so a throw does not undo earlier writes in `fn`.
 | `onLocked` | `'nowait'` | wait for the row   | Fail at once with the driver's error (recognized by `isDatabaseLockConflictError`). Not supported on mssql.  |
 | `strict`   | `boolean`  | `true`             | Throw a `DriverError` on a driver without row locks. `false` runs `fn` without a lock there (e.g. sqlite in tests). |
 
-On postgres and cockroachdb a failed statement aborts the transaction. If `fn` catches the error and returns, the call
+On postgres and cockroachdb a failed statement aborts the transaction, on mysql and mariadb a deadlock does. If `fn` catches the error and returns, the call
 which opened the transaction rejects with a `DriverError`.
 
 #### Transaction

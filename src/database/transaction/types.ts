@@ -16,3 +16,22 @@ export type TransactionOptions = {
      */
     strict?: boolean,
 };
+
+/**
+ * Internal, not part of the barrel.
+ */
+export type StatementWatch = {
+    /**
+     * The first failure no savepoint confined.
+     */
+    failure?: unknown,
+    /**
+     * The transaction is over on the server.
+     */
+    ended: boolean,
+    /**
+     * The callback is done, what follows is the commit or rollback.
+     */
+    finished: boolean,
+    stop: () => void,
+};

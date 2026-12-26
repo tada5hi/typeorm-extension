@@ -120,6 +120,15 @@ export function supportsTransaction(driver?: IntegrationDriver) : boolean {
 }
 
 /**
+ * Whether the server gives up the whole transaction of a deadlock victim.
+ * oracle undoes the statement only, and cockroachdb's victim is replayed by
+ * typeorm's query runner.
+ */
+export function endsTransactionOnDeadlock(driver?: IntegrationDriver) : boolean {
+    return !!driver && ['postgres', 'mysql', 'mariadb', 'mssql'].includes(driver);
+}
+
+/**
  * Whether any failed statement aborts the whole transaction, so a commit
  * is answered with a rollback (elsewhere only some do, e.g. a deadlock on mssql).
  */

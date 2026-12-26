@@ -177,9 +177,25 @@ For the options, see [withLockedEntity](./database-api-reference#withlockedentit
 
 On postgres and cockroachdb a failed statement aborts the whole transaction. When the callback catches the error and
 returns, postgres answers the commit with a rollback, and typeorm's `transaction()` resolves although nothing was
-stored. `runInTransaction` rejects with a `DriverError` instead, and so does `withLockedEntity`. The `cause` is the
-database's error for the aborted transaction (`25P02`), not the error the callback caught. On the other
-drivers a failed statement usually undoes only itself, and the other writes are committed.
+stored. `runInTransaction` rejects with a `DriverError` instead, and so does `withLockedEntity`. The `cause` is
+the error of the statement which failed, so `isDatabaseUniqueViolationError(error.cause)` and its siblings can classify
+it.
+
+On mysql and mariadb a deadlock (on mariadb also a snapshot conflict, `ER_CHECKREAD`) ends the transaction: the server
+rolls it back and stores whatever follows right away. When the callback catches that error, its further statements are
+refused with a `DriverError` before they are sent, and the call rejects in the same way. That includes a deadlock inside
+a nested savepoint. Statements sent with `queryRunner.stream()` are not covered: do not write through a stream after a
+caught deadlock.
+
+On postgres and cockroachdb the check runs before typeorm calls its `beforeTransactionCommit` subscribers. A subscriber
+which catches a failed statement there is not noticed: do not catch database errors in it.
+
+To run the transaction again after a lock conflict the callback may have caught, check the `cause` as well:
+`isDatabaseLockConflictError(error) || isDatabaseLockConflictError(error.cause)`.
+
+Otherwise a failed statement usually undoes only itself on the other drivers, and the other writes are committed. A lock
+wait timeout is such a failure on mysql and mariadb, unless the server runs with `innodb_rollback_on_timeout`, which the
+helper does not notice.
 
 An entity manager already in a transaction is joined by default. Pass `join: false` to nest a savepoint, so a failure
 can be caught without losing the outer transaction:

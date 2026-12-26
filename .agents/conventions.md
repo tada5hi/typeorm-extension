@@ -145,6 +145,12 @@ VitePress sources under `docs/`. The site is published to <https://typeorm-exten
 | Error classifiers                     | `docs/guide/errors.md`                      |
 | A new error users hit in setup        | `docs/guide/troubleshooting.md`             |
 
+## References
+
+`.agents/references/` holds one file per external project this library takes ideas from: what maps to what, the differences, and the release it was compared against. Update the file when its upstream code is consulted.
+
+- [typeorm-transactional.md](references/typeorm-transactional.md): aborted and ended transactions, savepoints, retry.
+
 ## Best Practices
 
 - Use **ESM** and modern TypeScript. CJS support is a build output, not a code-style choice.

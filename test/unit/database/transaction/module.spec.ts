@@ -109,8 +109,8 @@ describe('src/database/transaction (drivers without savepoints)', () => {
 describe('src/database/transaction (server drivers, faked runner)', () => {
     // A failed probe which is no aborted transaction can not be provoked on a
     // real server on demand, so the query of a real postgres runner is faked.
-    function create(respond: (sql: string) => unknown) {
-        const dataSource = new DataSource({ type: 'postgres', host: '127.0.0.1' });
+    function create(respond: (sql: string) => unknown, type: 'postgres' | 'mysql' = 'postgres') {
+        const dataSource = new DataSource({ type, host: '127.0.0.1' });
         const statements : string[] = [];
         const { createQueryRunner } = dataSource;
 
@@ -170,5 +170,131 @@ describe('src/database/transaction (server drivers, faked runner)', () => {
             throw error;
         })).rejects.toBe(error);
         expect(statements).toEqual(['START TRANSACTION', 'ROLLBACK']);
+    });
+
+    it('should send nothing after the server ended the transaction', async () => {
+        const deadlock = Object.assign(new Error('Deadlock found'), { code: 'ER_LOCK_DEADLOCK' });
+        const { dataSource, statements } = create((sql) => {
+            if (sql === 'UPDATE') {
+                throw deadlock;
+            }
+
+            return [];
+        }, 'mysql');
+        const queryRunner = dataSource.createQueryRunner();
+
+        const error = await runInTransaction(queryRunner.manager, async (manager) => {
+            await runInTransaction(manager, (nested) => nested.query('UPDATE'), { join: false }).catch(() => undefined);
+            await expect(manager.query('INSERT')).rejects.toBeInstanceOf(DriverError);
+        }).catch((e) => e);
+
+        expect(error).toBeInstanceOf(DriverError);
+        expect(error.cause).toBe(deadlock);
+        expect(statements).toEqual(['START TRANSACTION', 'SAVEPOINT typeorm_1', 'UPDATE', 'ROLLBACK']);
+
+        // the query runner is no longer watched
+        expect(queryRunner.isTransactionActive).toBe(false);
+        await queryRunner.query('SELECT 2');
+        expect(statements.at(-1)).toEqual('SELECT 2');
+    });
+
+    it('should rethrow a deadlock the callback did not catch as it is', async () => {
+        const deadlock = Object.assign(new Error('Deadlock found'), { code: 'ER_LOCK_DEADLOCK' });
+        const { dataSource } = create((sql) => {
+            if (sql === 'UPDATE') {
+                throw deadlock;
+            }
+
+            return [];
+        }, 'mysql');
+
+        await expect(runInTransaction(dataSource, (manager) => manager.query('UPDATE'))).rejects.toBe(deadlock);
+    });
+
+    it('should send what is still queued before the rollback', async () => {
+        const { dataSource, statements } = create(async (sql) => {
+            await new Promise((resolve) => {
+                setImmediate(resolve);
+            });
+
+            if (sql === 'FAIL') {
+                throw new Error('boom');
+            }
+
+            return [];
+        }, 'mysql');
+
+        await expect(runInTransaction(dataSource, async (manager) => {
+            await Promise.all([manager.query('FAIL'), manager.query('A'), manager.query('B')]);
+        })).rejects.toThrow('boom');
+
+        // sent after the rollback, they would be stored
+        expect(statements).toEqual(['START TRANSACTION', 'FAIL', 'A', 'B', 'ROLLBACK']);
+    });
+
+    it('should not wait for itself if a statement sends another one', async () => {
+        // e.g. a subscriber in afterQuery, which typeorm awaits
+        const { dataSource, statements } = create(
+            (sql) => (sql === 'OUTER' ? queryRunner.query('INNER') : []),
+            'mysql',
+        );
+        const queryRunner = dataSource.createQueryRunner();
+
+        await runInTransaction(queryRunner.manager, (manager) => manager.query('OUTER'));
+
+        expect(statements).toEqual(['START TRANSACTION', 'OUTER', 'INNER', 'COMMIT']);
+    });
+
+    it('should leave the query runner usable after nested calls which overlap', async () => {
+        const deadlock = Object.assign(new Error('Deadlock found'), { code: 'ER_LOCK_DEADLOCK' });
+        const { dataSource, statements } = create((sql) => {
+            if (sql === 'UPDATE') {
+                throw deadlock;
+            }
+
+            return [];
+        }, 'mysql');
+        const queryRunner = dataSource.createQueryRunner();
+
+        await queryRunner.startTransaction();
+
+        const slow = Promise.withResolvers<void>();
+        const first = runInTransaction(queryRunner.manager, (manager) => manager.query('UPDATE'), { join: false });
+        const second = runInTransaction(queryRunner.manager, () => slow.promise, { join: false });
+
+        await expect(first).rejects.toThrow();
+        slow.resolve();
+        await second.catch(() => undefined);
+
+        await queryRunner.query('SELECT 2');
+        expect(statements.at(-1)).toEqual('SELECT 2');
+    });
+
+    it('should cover a subscriber which writes on before the commit', async () => {
+        const deadlock = Object.assign(new Error('Deadlock found'), { code: 'ER_LOCK_DEADLOCK' });
+        const { dataSource, statements } = create((sql) => {
+            if (sql === 'UPDATE') {
+                throw deadlock;
+            }
+
+            return [];
+        }, 'mysql');
+
+        dataSource.subscribers.push({
+            beforeTransactionCommit: async ({ queryRunner }) => {
+                await queryRunner.query('UPDATE').catch(() => undefined);
+                await queryRunner.query('INSERT').catch(() => undefined);
+            },
+            // the transaction is over, so this is no part of it
+            afterTransactionRollback: async ({ queryRunner }) => {
+                await queryRunner.query('LOG');
+            },
+        });
+
+        const error = await runInTransaction(dataSource, async () => 'done').catch((e) => e);
+
+        expect(error).toBeInstanceOf(DriverError);
+        expect(error.cause).toBe(deadlock);
+        expect(statements).toEqual(['START TRANSACTION', 'UPDATE', 'ROLLBACK', 'LOG']);
     });
 });
