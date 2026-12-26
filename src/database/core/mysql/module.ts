@@ -1,4 +1,4 @@
-import { withCleanup, withDatabaseConnection } from '../connection';
+import { openAndClose } from '../connection';
 import type {
     DatabaseCreateOperation,
     DatabaseDropOperation,
@@ -23,7 +23,7 @@ export class MySQLDialect implements IDatabaseDialect {
     async create(operation: DatabaseCreateOperation): Promise<unknown> {
         const connection = this.connectionFactory.create(operation.initialDatabase);
 
-        return withDatabaseConnection(connection, () => connection.execute(
+        return openAndClose(connection, () => connection.execute(
             buildMySQLCreateDatabaseQuery(operation.params, operation.ifNotExist),
         ));
     }
@@ -31,15 +31,18 @@ export class MySQLDialect implements IDatabaseDialect {
     async drop(operation: DatabaseDropOperation): Promise<unknown> {
         const connection = this.connectionFactory.create(operation.initialDatabase);
 
-        return withDatabaseConnection(connection, async () => {
+        return openAndClose(connection, async () => {
             await connection.execute(MYSQL_FOREIGN_KEY_CHECKS_OFF);
 
-            return withCleanup(
-                () => connection.execute(
+            try {
+                return await connection.execute(
                     buildMySQLDropDatabaseQuery(operation.params.database as string, operation.ifExist),
-                ),
-                () => connection.execute(MYSQL_FOREIGN_KEY_CHECKS_ON),
-            );
+                );
+            } finally {
+                // It only fails when the connection is gone, and the switch
+                // with it. That must not hide why the drop failed.
+                await connection.execute(MYSQL_FOREIGN_KEY_CHECKS_ON).catch(() => undefined);
+            }
         });
     }
 }
