@@ -99,7 +99,7 @@ typeorm-extension/
 
 | Dependency           | Role                                                                                          |
 |----------------------|-----------------------------------------------------------------------------------------------|
-| `typeorm` (peer)     | The ORM being extended. Requires `^1.1.3` (TypeORM 0.3 is unsupported).                |
+| `typeorm` (peer)     | The ORM being extended. Requires `^1.1.4` (TypeORM 0.3 is unsupported).                |
 | `locter`             | File discovery/loading (data-source, seed, factory files) + `resolveModuleSync` (tsconfig `extends`). |
 | `@ebec/core`         | `markInstanceof` / `hasInstanceof`: `Symbol.for` class markers behind `isSeederFactory`, so the check works across duplicate library copies. |
 | `envix`              | Typed env var reader; `read([DB_X, TYPEORM_X])` per variable + alias. |

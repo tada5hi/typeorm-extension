@@ -15,7 +15,8 @@
         "noUnusedLocals": false,
         "noUnusedParameters": false,
         "verbatimModuleSyntax": false,
-        "types": ["node"]
+        "types": ["node"],
+        "paths": { "typeorm-extension": ["./src/index.ts"] }
     },
     "include": [
         "src/**/*",
