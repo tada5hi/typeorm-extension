@@ -22,12 +22,16 @@ export type TransactionOptions = {
  */
 export type StatementWatch = {
     /**
-     * The failure which aborted the transaction, if it is aborted.
+     * The first failure no savepoint confined.
      */
     failure?: unknown,
     /**
      * The transaction is over on the server.
      */
     ended: boolean,
+    /**
+     * The callback is done, what follows is the commit or rollback.
+     */
+    finished: boolean,
     stop: () => void,
 };

@@ -557,7 +557,7 @@ opened it: a transaction opened through typeorm's own `transaction()` is not che
 
 - `DriverError` when `fn` returned although a failed statement aborted the transaction (postgres, cockroachdb) or a
   deadlock ended it (mysql, mariadb). The error of that statement is the `cause`, and nothing is stored. After a
-  deadlock, further statements of `fn` are refused with the same error. An error `fn` throws is rethrown unchanged.
+  deadlock, further statements of `fn` are refused with the same error, except those sent with `queryRunner.stream()`. An error `fn` throws is rethrown unchanged.
 - `DriverError` for the sqlite drivers and mongodb, before `fn` is called, unless `strict` is `false`: then no
   transaction is opened and `join` has no effect. An entity manager already in a transaction stays in it.
 - `DriverError` for `join: false` in an open transaction on sap and spanner, before `fn` is called: typeorm has no

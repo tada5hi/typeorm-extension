@@ -44,6 +44,7 @@ export async function openTransaction<O>(
         !manager.queryRunner?.isTransactionActive;
 
     let watch : StatementWatch | undefined;
+    let failure : unknown;
     let finished = false;
 
     try {
@@ -55,10 +56,14 @@ export async function openTransaction<O>(
             try {
                 output = await fn(transaction);
             } finally {
-                watch?.stop();
+                if (watch) {
+                    watch.finished = true;
+                }
             }
 
             finished = true;
+            // rolling back this call's own savepoint clears it
+            failure = watch?.failure;
 
             if (watch?.ended) {
                 throw DriverError.transactionAborted(watch.failure);
@@ -74,10 +79,13 @@ export async function openTransaction<O>(
     } catch (e) {
         // An error of fn itself is the caller's, whatever its code is.
         if (finished && readDatabaseErrorCode(e) === TRANSACTION_ABORTED) {
-            throw DriverError.transactionAborted(watch?.failure ?? e);
+            throw DriverError.transactionAborted(failure ?? e);
         }
 
         throw e;
+    } finally {
+        // not earlier: subscribers still run before the commit
+        watch?.stop();
     }
 }
 

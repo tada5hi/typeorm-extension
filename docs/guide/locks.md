@@ -184,7 +184,11 @@ it.
 On mysql and mariadb a deadlock (on mariadb also a snapshot conflict, `ER_CHECKREAD`) ends the transaction: the server
 rolls it back and stores whatever follows right away. When the callback catches that error, its further statements are
 refused with a `DriverError` before they are sent, and the call rejects in the same way. That includes a deadlock inside
-a nested savepoint.
+a nested savepoint. Statements sent with `queryRunner.stream()` are not covered: do not write through a stream after a
+caught deadlock.
+
+To run the transaction again after a lock conflict the callback may have caught, check the `cause` as well:
+`isDatabaseLockConflictError(error) || isDatabaseLockConflictError(error.cause)`.
 
 Otherwise a failed statement usually undoes only itself on the other drivers, and the other writes are committed. A lock
 wait timeout is such a failure on mysql and mariadb, unless the server runs with `innodb_rollback_on_timeout`, which the

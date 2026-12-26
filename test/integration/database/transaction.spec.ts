@@ -171,6 +171,15 @@ describe.runIf(supportsTransaction(driver))(`src/database/transaction (${driver}
             expect(readDatabaseErrorCode((error as DriverError).cause)).toEqual('42P01');
         });
 
+        it('should keep the first failure as cause, also if a later one is reported by the parser', async () => {
+            const error = await capture(runInTransaction(dataSource, async (manager) => {
+                await insertDuplicateAndCatch(manager);
+                await manager.query('SELEC 1').catch(() => undefined);
+            }));
+
+            expectAborted(error);
+        });
+
         it('should store nothing after a savepoint in the aborted transaction', async () => {
             // typeorm rolls back the whole transaction when SAVEPOINT fails
             const error = await capture(runInTransaction(dataSource, async (manager) => {
@@ -227,7 +236,7 @@ describe.runIf(supportsTransaction(driver))(`src/database/transaction (${driver}
         // the error and goes on writing. Resolves the victims' errors.
         async function runDeadlock(
             sources: [DataSource | EntityManager, DataSource | EntityManager],
-            cross: (manager: EntityManager, fn: (manager: EntityManager) => Promise<void>) => Promise<void>,
+            cross: (manager: EntityManager, fn: (manager: EntityManager) => Promise<void>, index: number) => Promise<void>,
         ) : Promise<unknown[]> {
             const locked = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
 
@@ -239,7 +248,7 @@ describe.runIf(supportsTransaction(driver))(`src/database/transaction (${driver}
                 try {
                     await cross(manager, async (inner) => {
                         await inner.update(ConstraintParent, { id: 2 - index }, { name: `${index}-second` });
-                    });
+                    }, index);
                 } catch {
                     await manager.insert(ConstraintParent, { id: 10 + index, name: `${index}-after` }).catch(() => undefined);
                 }
@@ -269,6 +278,32 @@ describe.runIf(supportsTransaction(driver))(`src/database/transaction (${driver}
             const errors = await runDeadlock([dataSource, dataSource], (manager, fn) => fn(manager));
 
             await expectWinnerOnly(errors);
+        });
+
+        it('should store nothing which was queued behind the deadlock', async () => {
+            const errors = await runDeadlock([dataSource, dataSource], async (manager, fn, index) => {
+                const update = fn(manager);
+
+                // the update is sent by then, and waits for the lock
+                await new Promise((resolve) => {
+                    setImmediate(resolve);
+                });
+
+                const insert = manager.insert(ConstraintParent, { id: 20 + index, name: `${index}-queued` });
+
+                const [result] = await Promise.allSettled([update, insert]);
+
+                if (result.status === 'rejected') {
+                    throw result.reason;
+                }
+            });
+
+            expect(errors).toHaveLength(1);
+
+            const names = await readNames();
+            const winner = names[0].charAt(0);
+
+            expect(names.sort()).toEqual([`${winner}-first`, `${winner}-queued`, `${winner}-second`]);
         });
 
         // On postgres the savepoint confines the deadlock, so the victim goes on.
@@ -307,19 +342,30 @@ describe.runIf(supportsTransaction(driver))(`src/database/transaction (${driver}
         });
 
         it.runIf(driver === 'mariadb')('should store nothing after a snapshot conflict', async () => {
-            const error = await capture(runInTransaction(dataSource, async (manager) => {
-                await manager.insert(ConstraintParent, { id: 3, name: 'before' });
-                expect(await manager.count(ConstraintParent)).toBe(3);
+            const queryRunner = dataSource.createQueryRunner();
 
-                // another connection changes a row of the snapshot
-                await dataSource.getRepository(ConstraintParent).update({ id: 1 }, { name: 'other' });
+            try {
+                // off by default before mariadb 11.6.2
+                await queryRunner.query('SET SESSION innodb_snapshot_isolation = ON');
 
-                await manager.update(ConstraintParent, { id: 1 }, { name: 'mine' }).catch(() => undefined);
-                await manager.insert(ConstraintParent, { id: 4, name: 'after' }).catch(() => undefined);
-            }));
+                const error = await capture(runInTransaction(queryRunner.manager, async (manager) => {
+                    await manager.insert(ConstraintParent, { id: 3, name: 'before' });
+                    expect(await manager.count(ConstraintParent)).toBe(3);
 
-            expect(error).toBeInstanceOf(DriverError);
-            expect(readDatabaseErrorCode((error as DriverError).cause)).toEqual('ER_CHECKREAD');
+                    // another connection changes a row of the snapshot
+                    await dataSource.getRepository(ConstraintParent).update({ id: 1 }, { name: 'other' });
+
+                    await manager.update(ConstraintParent, { id: 1 }, { name: 'mine' }).catch(() => undefined);
+                    await manager.insert(ConstraintParent, { id: 4, name: 'after' }).catch(() => undefined);
+                }));
+
+                expect(error).toBeInstanceOf(DriverError);
+                expect(readDatabaseErrorCode((error as DriverError).cause)).toEqual('ER_CHECKREAD');
+            } finally {
+                await queryRunner.query('SET SESSION innodb_snapshot_isolation = DEFAULT');
+                await queryRunner.release();
+            }
+
             expect(await readNames()).toEqual(['other', 'b']);
         });
     });

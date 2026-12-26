@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { DataSourceOptions, EntityManager } from 'typeorm';
 import { DriverError } from '../../errors';
 import { readDatabaseErrorCode } from '../error';
@@ -29,6 +30,10 @@ const CODES_ENDING : Partial<Record<DataSourceOptions['type'], string[]>> = {
  * Watch the statements of an open transaction until stop(). Once the
  * transaction is over, every further statement is refused before it is sent.
  *
+ * Where the server goes on in autocommit mode, a statement is only sent when
+ * the one before is answered: a deadlock could not hold back one which is
+ * already on its way. The connection runs them one by one anyway.
+ *
  * typeorm sends all but streams through `queryRunner.query`, and has no hook
  * which could refuse one, so the method is replaced for that time. Undefined
  * for a driver on which a failure leaves the transaction usable, or which
@@ -44,15 +49,24 @@ export function watchStatements(manager: EntityManager) : StatementWatch | undef
     }
 
     const { query } = queryRunner;
+    const send = query as (sql: string, ...args: any[]) => Promise<any>;
 
-    const watch : StatementWatch = {
-        ended: false,
-        stop: () => {
-            queryRunner.query = query;
-        },
-    };
+    // Set while a statement runs. One sent from within it (by a subscriber
+    // typeorm awaits) must not wait for it.
+    const running = new AsyncLocalStorage<boolean>();
+    let last : Promise<unknown> = Promise.resolve();
+    let stopped = false;
 
-    queryRunner.query = async (sql: string, ...args: any[]) : Promise<any> => {
+    const execute = async (sql: string, ...args: any[]) : Promise<any> => {
+        // The end of the transaction itself. What follows is no part of it.
+        if (sql === 'ROLLBACK' && watch.finished) {
+            stop();
+        }
+
+        if (stopped) {
+            return send.call(queryRunner, sql, ...args);
+        }
+
         if (watch.ended) {
             // Nothing is left to roll back, but typeorm has to count its
             // savepoints down.
@@ -63,33 +77,69 @@ export function watchStatements(manager: EntityManager) : StatementWatch | undef
             throw DriverError.transactionAborted(watch.failure);
         }
 
-        let output : unknown;
-
-        try {
-            output = await (query as (...input: any[]) => Promise<any>).call(queryRunner, sql, ...args);
-        } catch (e) {
-            const code = readDatabaseErrorCode(e);
-
-            // the consequence of an earlier failure, which is the one to keep
-            if (code !== TRANSACTION_ABORTED) {
-                watch.failure = e;
-            }
-
-            if (code && codes.includes(code)) {
-                watch.ended = true;
-            }
-
-            throw e;
-        }
-
         // typeorm answers a savepoint it could not create with a rollback of
         // the whole transaction.
         if (sql === 'ROLLBACK') {
             watch.ended = true;
         }
 
+        try {
+            const output = await send.call(queryRunner, sql, ...args);
+
+            // the savepoint confined the failure
+            if (sql.startsWith('ROLLBACK TO')) {
+                watch.failure = undefined;
+            }
+
+            return output;
+        } catch (e) {
+            const code = readDatabaseErrorCode(e);
+
+            if (code && codes.includes(code)) {
+                watch.ended = true;
+                watch.failure = e;
+            } else if (code && code !== TRANSACTION_ABORTED) {
+                // The first one aborted the transaction. A later one can still
+                // have its own code, e.g. a syntax error.
+                watch.failure ??= e;
+            }
+
+            throw e;
+        }
+    };
+
+    const watched = (sql: string, ...args: any[]) : Promise<any> => {
+        // still in place if a nested call which overlaps stopped later
+        if (stopped) {
+            return send.call(queryRunner, sql, ...args);
+        }
+
+        if (codes.length === 0 || running.getStore()) {
+            return execute(sql, ...args);
+        }
+
+        const output = last.then(() => running.run(true, () => execute(sql, ...args)));
+
+        last = output.catch(() => undefined);
+
         return output;
     };
+
+    const stop = () => {
+        stopped = true;
+
+        if (queryRunner.query === watched) {
+            queryRunner.query = query;
+        }
+    };
+
+    const watch : StatementWatch = {
+        ended: false,
+        finished: false,
+        stop,
+    };
+
+    queryRunner.query = watched;
 
     return watch;
 }
