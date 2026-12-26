@@ -1,4 +1,4 @@
-import { openAndClose } from '../connection';
+import { useConnectionOnce } from '../connection';
 import type {
     DatabaseCreateOperation,
     DatabaseDropOperation,
@@ -26,7 +26,7 @@ export class PostgresDialect implements IDatabaseDialect {
         let exists = false;
         let result: unknown;
 
-        await openAndClose(connection, async () => {
+        await useConnectionOnce(connection, async () => {
             if (operation.ifNotExist) {
                 const existsResult = await connection.execute(
                     buildPostgresDatabaseExistsQuery(params.database as string),
@@ -53,7 +53,7 @@ export class PostgresDialect implements IDatabaseDialect {
 
             const query = buildPostgresCreateSchemaQuery(params.schema);
 
-            await openAndClose(schemaConnection, () => schemaConnection.execute(query));
+            await useConnectionOnce(schemaConnection, () => schemaConnection.execute(query));
         }
 
         return result;
@@ -62,7 +62,7 @@ export class PostgresDialect implements IDatabaseDialect {
     async drop(operation: DatabaseDropOperation): Promise<unknown> {
         const connection = this.connectionFactory.create(operation.initialDatabase);
 
-        return openAndClose(connection, () => connection.execute(
+        return useConnectionOnce(connection, () => connection.execute(
             buildPostgresDropDatabaseQuery(operation.params.database as string, operation.ifExist),
         ));
     }

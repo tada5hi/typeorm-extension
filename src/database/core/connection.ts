@@ -9,7 +9,7 @@ import type { IDatabaseConnection } from './types';
  *
  * Internal, not part of the barrel.
  */
-export async function openAndClose<T>(
+export async function useConnectionOnce<T>(
     connection: IDatabaseConnection,
     fn: () => Promise<T>,
 ) : Promise<T> {

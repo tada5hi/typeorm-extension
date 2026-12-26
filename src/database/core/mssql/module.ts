@@ -1,4 +1,4 @@
-import { openAndClose } from '../connection';
+import { useConnectionOnce } from '../connection';
 import type {
     DatabaseCreateOperation,
     DatabaseDropOperation,
@@ -18,7 +18,7 @@ export class MsSQLDialect implements IDatabaseDialect {
     async create(operation: DatabaseCreateOperation): Promise<unknown> {
         const connection = this.connectionFactory.create(operation.initialDatabase);
 
-        return openAndClose(connection, () => connection.execute(
+        return useConnectionOnce(connection, () => connection.execute(
             buildMsSQLCreateDatabaseQuery(operation.params, operation.ifNotExist),
         ));
     }
@@ -26,7 +26,7 @@ export class MsSQLDialect implements IDatabaseDialect {
     async drop(operation: DatabaseDropOperation): Promise<unknown> {
         const connection = this.connectionFactory.create(operation.initialDatabase);
 
-        return openAndClose(connection, () => connection.execute(
+        return useConnectionOnce(connection, () => connection.execute(
             buildMsSQLDropDatabaseQuery(operation.params.database as string, operation.ifExist),
         ));
     }
