@@ -146,7 +146,7 @@ several replicas start, a `409` for a duplicate key, and seeding.
 npm install typeorm-extension typeorm --save
 ```
 
-`typeorm` is a peer dependency and is required in the range `^1.1.3` (TypeORM 0.3 is not supported). Install the
+`typeorm` is a peer dependency and is required in the range `^1.1.4` (TypeORM 0.3 is not supported). Install the
 native client of your driver as usual (`pg`, `mysql2`, `mssql`, `oracledb`, `mongodb`, `better-sqlite3`). The legacy
 `sqlite` driver was removed in TypeORM 1.0, use `better-sqlite3`.
 

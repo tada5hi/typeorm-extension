@@ -10,9 +10,10 @@ export async function createDataSource(options?: DataSourceOptions): Promise<Dat
 
     // initialize() must not touch the schema: that happens under the lock
     const dataSource = new DataSource({
-        ...options, 
-        migrationsRun: false, 
-        synchronize: false, 
+        ...options,
+        migrationsRun: false,
+        synchronize: false,
+        dropSchema: false,
     });
 
     await dataSource.initialize();

@@ -18,7 +18,7 @@ hero:
         - text: 'View on GitHub'
           link: 'https://github.com/tada5hi/typeorm-extension'
     install: 'npm install typeorm-extension typeorm'
-    meta: 'MIT licensed · Node 22+ · ESM-only · TypeORM ^1.1.3'
+    meta: 'MIT licensed · Node 22+ · ESM-only · TypeORM ^1.1.4'
     file: 'deploy.ts'
     code: |
         import { DataSource } from 'typeorm';

@@ -11,6 +11,7 @@ import {
     it,
 } from 'vitest';
 import { AppModule } from '../data/nestjs/app.module';
+import { createDataSource } from '../data/nestjs/create-data-source';
 import { buildDatabaseOptions } from '../data/nestjs/options';
 import { Order } from '../data/nestjs/order.entity';
 import { OrderSeeder } from '../data/nestjs/order.seeder';
@@ -66,11 +67,27 @@ describe.runIf(supportsDatabaseLock(driver))(`docs/guide/recipes/nestjs (${drive
     });
 
     it('should migrate once when several replicas start at the same time', async () => {
-        const [app] = await Promise.all([start(), start(), start()]);
+        // wait for all of them, so that the teardown closes each
+        const results = await Promise.allSettled([start(), start(), start()]);
 
-        const rows = await app.get(DataSource).query('SELECT name FROM shop_migrations');
+        expect(results.filter((result) => result.status === 'rejected')).toEqual([]);
+
+        const rows = await apps[0].get(DataSource).query('SELECT name FROM shop_migrations');
 
         expect(rows).toEqual([{ name: 'CreateShop1700000000000' }]);
+    });
+
+    it('should not drop the schema another replica uses', async () => {
+        const app = await start();
+
+        expect(await placeOrder(app, 'first', 50)).toBe(201);
+
+        const dataSource = await createDataSource({ ...buildDatabaseOptions(), dropSchema: true });
+        const count = await dataSource.getRepository(Order).count();
+
+        await dataSource.destroy();
+
+        expect(count).toBe(1);
     });
 
     it('should store the order and the payment together, or neither', async () => {
