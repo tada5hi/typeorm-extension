@@ -112,6 +112,22 @@ export function supportsRowLock(driver?: IntegrationDriver) : boolean {
 }
 
 /**
+ * Whether runInTransaction can open a transaction on the driver
+ * (typeorm's mongodb transactions are no-ops).
+ */
+export function supportsTransaction(driver?: IntegrationDriver) : boolean {
+    return !!driver && driver !== 'mongodb';
+}
+
+/**
+ * Whether a failed statement aborts the whole transaction, so a commit
+ * is answered with a rollback.
+ */
+export function abortsFailedTransaction(driver?: IntegrationDriver) : boolean {
+    return driver === 'postgres' || driver === 'cockroachdb';
+}
+
+/**
  * Whether createDatabase turns the `charset` option into a
  * CHARACTER SET (and COLLATE) clause for the driver.
  */

@@ -516,6 +516,8 @@ With `onLocked: 'nowait'` a locked row fails the call at once with the driver's 
   a transaction is opened, unless `strict` is `false`: then `fn` runs without a lock (on mongodb without a transaction
   either).
 - `DriverError` for `onLocked` on mssql, which typeorm would ignore.
+- `DriverError` when `fn` returned although a failed statement aborted the transaction (postgres, cockroachdb), see
+  [runInTransaction](#runintransaction).
 - `OptionsError` when `where` looks the row up through a relation (a nested object such as `{ owner: { id } }`): the
   join would lock the related rows as well. A find operator on the relation (`{ owner: Equal(id) }`, `IsNull()`)
   compares the join column and is accepted.
@@ -532,6 +534,30 @@ True when typeorm emits a row lock (`pessimistic_write`) for the driver: `postgr
 `mariadb`, `oracle` and `mssql`. It never throws. `withLockedEntity` decides by the same check, so a repository
 adapter building its own locked read can skip the `lock` find option where typeorm would throw
 `LockNotSupportedOnGivenDriverError`. On mssql the lock holds, but typeorm ignores `onLocked`.
+
+## `runInTransaction`
+
+Run a callback in a transaction and resolve what it returns. A throw rolls the transaction back.
+
+```typescript
+declare function runInTransaction<O>(
+    source: DataSource | EntityManager,
+    fn: (manager: EntityManager) => Promise<O>,
+    options?: TransactionOptions,
+): Promise<O>;
+```
+
+An `EntityManager` which is already in a transaction is joined: `fn` runs in it, and only the call which opened the
+transaction commits it, checks it or rolls it back. With `join: false` a savepoint is nested instead, so a failure
+inside does not reach the outer transaction. sap has no savepoints in typeorm, so `join: false` fails there inside an
+open transaction.
+
+**Throws**
+
+- `DriverError` when `fn` returned although a failed statement aborted the transaction (postgres, cockroachdb). The
+  database error (`25P02`) is the `cause`, and nothing is stored. An error `fn` throws is rethrown unchanged.
+- `DriverError` for the sqlite drivers and mongodb, before `fn` is called, unless `strict` is `false`: then `fn` runs
+  without a transaction.
 
 ## `isDatabaseUniqueViolationError`
 
@@ -625,6 +651,26 @@ export type EntityLockOptions = {
     /**
      * Throw a DriverError on a driver which has no row lock. Set to false to
      * run the callback without a lock there instead (e.g. sqlite in tests).
+     *
+     * default: true
+     */
+    strict?: boolean,
+};
+```
+
+## TransactionOptions
+```typescript
+export type TransactionOptions = {
+    /**
+     * Join a transaction which is already open on the entity manager.
+     * Set to false to nest a savepoint in it instead.
+     *
+     * default: true
+     */
+    join?: boolean,
+    /**
+     * Throw a DriverError on a driver whose connections can not isolate
+     * a transaction. Set to false to run fn without a transaction there.
      *
      * default: true
      */

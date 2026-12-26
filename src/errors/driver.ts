@@ -1,8 +1,8 @@
 import { TypeormExtensionError } from './base';
 
 export class DriverError extends TypeormExtensionError {
-    constructor(message?: string) {
-        super(message || 'A database driver related error has occurred.');
+    constructor(message?: string, options?: ErrorOptions) {
+        super(message || 'A database driver related error has occurred.', options);
     }
 
     static undeterminable() {
@@ -23,6 +23,17 @@ export class DriverError extends TypeormExtensionError {
 
     static lockNowaitNotSupported(driverName: string) {
         return new DriverError(`The lock option onLocked: 'nowait' is not supported for the driver ${driverName}.`);
+    }
+
+    static transactionNotSupported(driverName: string) {
+        return new DriverError(`The connections of the driver ${driverName} can not isolate a transaction.`);
+    }
+
+    static transactionAborted(cause: unknown) {
+        return new DriverError(
+            'The transaction can not be committed: a failed statement aborted it, and it has been rolled back.',
+            { cause },
+        );
     }
 
     static columnConversionExpressionNotSupported(driverName: string) {
