@@ -20,8 +20,8 @@ export type TransactionOptions = {
      * statements are refused before they are sent, and the call rejects with
      * a DriverError which has the first failure as `cause`, also if the
      * callback caught it. A savepoint (`join: false`) still confines a
-     * failure. Decided by the call which opens the transaction; a nested
-     * call inherits it.
+     * failure. A joined call has no say in it. A nested call (`join: false`)
+     * inherits it, and can switch it on for its savepoint.
      *
      * default: false
      */

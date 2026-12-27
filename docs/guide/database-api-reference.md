@@ -692,7 +692,8 @@ export type TransactionOptions = {
      * Any failed statement ends the transaction, on every driver: further
      * statements are refused before they are sent, and the call rejects
      * with the first failure as cause. A savepoint (join: false) still
-     * confines a failure. Decided by the call which opens the transaction.
+     * confines a failure. A joined call has no say in it; a nested call
+     * inherits it, and can switch it on for its savepoint.
      *
      * default: false
      */

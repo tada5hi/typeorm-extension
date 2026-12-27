@@ -228,9 +228,9 @@ await runInTransaction(dataSource, async (manager, { abort }) => {
 
 - Statements are sent one at a time: of several started together, those behind a failed one are refused.
 - A savepoint still confines a failure. A nested call (`join: false`) inherits the option, so it rejects when its
-  callback caught a failure, and the outer transaction goes on.
-- The call which opens the transaction decides. A joined call can not switch the option on or off, and its `abort`
-  ends the transaction of the opening call.
+  callback caught a failure, and the outer transaction goes on. It can also switch the option on for its savepoint
+  alone, but not off.
+- A joined call can not switch the option on or off, and its `abort` ends the transaction of the opening call.
 - `abort` works without `abortOnFailure` too. In a nested call it ends the savepoint only, and a savepoint never undoes
   an `abort` of the call around it.
 - The errors of `queryRunner.stream()` count as well.

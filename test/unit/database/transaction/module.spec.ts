@@ -634,6 +634,44 @@ describe('src/database/transaction (abortOnFailure, faked runner)', () => {
         expect(statements.at(-1)).toEqual('ROLLBACK');
     });
 
+    it('should keep an abort of the outer call after a failed statement in a savepoint', async () => {
+        const { dataSource, statements } = create(failing);
+        const failure = new Error('refused reference');
+
+        const error = await runInTransaction(dataSource, async (manager, { abort }) => {
+            await runInTransaction(manager, async (inner) => {
+                await inner.query('FAIL').catch(() => undefined);
+                abort(failure);
+            }, { join: false }).catch(() => undefined);
+
+            await manager.query('A').catch(() => undefined);
+        }, { abortOnFailure: true }).catch((e) => e);
+
+        expect(error).toBeInstanceOf(DriverError);
+        // the first failure stays the cause
+        expect(error.cause).toBe(boom);
+        expect(statements).not.toContain('A');
+        expect(statements.at(-1)).toEqual('ROLLBACK');
+    });
+
+    it('should let a nested call switch abortOnFailure on for its savepoint', async () => {
+        const { dataSource, statements } = create(failing, 'mysql');
+
+        await runInTransaction(dataSource, async (manager) => {
+            const nested = await runInTransaction(manager, async (inner) => {
+                await inner.query('FAIL').catch(() => undefined);
+            }, { join: false, abortOnFailure: true }).catch((e) => e);
+
+            expect(nested).toBeInstanceOf(DriverError);
+
+            // not the outer call's choice: a caught failure does not end it
+            await manager.query('FAIL').catch(() => undefined);
+            await manager.query('A');
+        });
+
+        expect(statements.slice(-4)).toEqual(['ROLLBACK TO SAVEPOINT typeorm_1', 'FAIL', 'A', 'COMMIT']);
+    });
+
     it('should keep the probe if a stream was opened', async () => {
         const { dataSource, statements } = create(() => []);
         const queryRunner = dataSource.createQueryRunner();
@@ -801,6 +839,24 @@ describe('src/database/transaction (serialized, better-sqlite3)', () => {
                 expect(joined).toBe(manager);
                 abort(failure);
             });
+        }, { serialized: true }).catch((e) => e);
+
+        expect(error).toBeInstanceOf(DriverError);
+        expect(error.cause).toBe(failure);
+        expect(await readNames()).toEqual(['a']);
+    });
+
+    it('should not let a savepoint undo an abort of the outer call without abortOnFailure', async () => {
+        const failure = new Error('refused reference');
+
+        const error = await runInTransaction(dataSource, async (manager, { abort }) => {
+            await manager.insert(Role, { id: 2, name: 'b' });
+
+            await runInTransaction(manager, async () => {
+                abort(failure);
+
+                throw new Error('nested');
+            }, { join: false }).catch(() => undefined);
         }, { serialized: true }).catch((e) => e);
 
         expect(error).toBeInstanceOf(DriverError);

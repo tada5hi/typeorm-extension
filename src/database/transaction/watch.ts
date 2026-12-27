@@ -99,16 +99,24 @@ export function watchStatements(
     // failure happened: rolling back an older one does not undo it.
     let savepoints : string[] = [];
     let failedIn = 0;
+    // An abort() is about the transaction of its call, whatever is nested in
+    // it: no savepoint undoes it. Not all of them are seen here either,
+    // while the query is not replaced.
+    let own = false;
 
-    const fail = (error: unknown, own = false) => {
+    const fail = (error: unknown) => {
         // the first failure wins
         if (!watch.aborted && !watch.ended) {
             watch.failure ??= error;
-            // an abort() is about the transaction of its call, whatever is nested in it
-            failedIn = own ? 0 : savepoints.length;
+            failedIn = savepoints.length;
         }
 
         watch.aborted = true;
+    };
+
+    const abort = (error: unknown) => {
+        fail(error);
+        own = true;
     };
 
     const watch : StatementWatch = {
@@ -118,7 +126,7 @@ export function watchStatements(
         streamed: false,
         abortOnFailure,
         serialized: !!options.serialized,
-        abort: (error) => fail(error, true),
+        abort,
         stop: () => {
             stopped = true;
         },
@@ -159,7 +167,7 @@ export function watchStatements(
         }
 
         // the savepoint confined the failure
-        if (!(failedIn > index)) {
+        if (own || failedIn <= index) {
             return;
         }
 
@@ -298,7 +306,7 @@ export function watchStatements(
 
     watch.abort = (error) => {
         install(true);
-        fail(error, true);
+        abort(error);
     };
 
     watch.stop = () => {
