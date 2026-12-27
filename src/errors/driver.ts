@@ -42,7 +42,7 @@ export class DriverError extends TypeormExtensionError {
 
     static transactionAbortedUnopened(cause: unknown) {
         return new DriverError(
-            'The callback aborted, but the transaction helper has no transaction open to roll back.',
+            'The callback aborted in a call which opened no transaction, so nothing has been rolled back by it.',
             { cause },
         );
     }

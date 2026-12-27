@@ -405,10 +405,10 @@ describe('src/database/transaction (abortOnFailure, faked runner)', () => {
         const { dataSource, statements } = create(failing);
 
         await expect(runInTransaction(dataSource, async (manager) => {
-            // inherits abortOnFailure: the nested call rejects although it caught
+            // the nested call rejects although it caught
             const nested = await runInTransaction(manager, async (inner) => {
                 await inner.query('FAIL').catch(() => undefined);
-            }, { join: false }).catch((e) => e);
+            }, { join: false, abortOnFailure: true }).catch((e) => e);
 
             expect(nested).toBeInstanceOf(DriverError);
             expect(nested.cause).toBe(boom);
@@ -530,21 +530,48 @@ describe('src/database/transaction (abortOnFailure, faked runner)', () => {
         expect(error.cause).toBe(boom);
     });
 
-    it('should reach the opening call if a joined call aborts', async () => {
+    it('should reject a joined call which aborts, as if it had thrown', async () => {
         const { dataSource, statements } = create(() => [], 'mysql');
         const failure = new Error('refused reference');
 
-        const error = await runInTransaction(dataSource, async (manager) => {
-            await runInTransaction(manager, async (joined, { abort }) => {
-                abort(failure);
-            });
+        const join = (manager: EntityManager) => runInTransaction(manager, async (joined, { abort }) => {
+            abort(failure);
 
-            await expect(manager.query('A')).rejects.toBeInstanceOf(DriverError);
-        }).catch((e) => e);
+            return 'done';
+        });
+
+        // let through, it rolls back
+        const error = await runInTransaction(dataSource, join).catch((e) => e);
 
         expect(error).toBeInstanceOf(DriverError);
         expect(error.cause).toBe(failure);
-        expect(statements).not.toContain('A');
+        expect(statements).toEqual(['START TRANSACTION', 'ROLLBACK']);
+
+        // caught, the transaction is the opening call's to end
+        await runInTransaction(dataSource, async (manager) => {
+            await join(manager).catch(() => undefined);
+            await manager.query('A');
+        });
+
+        expect(statements.slice(-2)).toEqual(['A', 'COMMIT']);
+    });
+
+    it('should reject a nested call without the option whose failure was caught, where the driver releases a savepoint', async () => {
+        const { dataSource, statements } = create(failing);
+
+        await runInTransaction(dataSource, async (manager) => {
+            const nested = await runInTransaction(manager, async (inner) => {
+                await inner.query('FAIL').catch(() => undefined);
+            }, { join: false }).catch((e) => e);
+
+            // the release is refused, and typeorm rolls the savepoint back
+            expect(nested).toBeInstanceOf(DriverError);
+            expect(nested.cause).toBe(boom);
+
+            await manager.query('A');
+        }, { abortOnFailure: true });
+
+        expect(statements.slice(-3)).toEqual(['ROLLBACK TO SAVEPOINT typeorm_1', 'A', 'COMMIT']);
     });
 
     it('should end only the savepoint if a nested call aborts', async () => {
@@ -821,7 +848,7 @@ describe('src/database/transaction (serialized, better-sqlite3)', () => {
             await expect(runInTransaction(manager, async (nested) => {
                 await nested.insert(Role, { id: 3, name: 'c' });
                 await nested.insert(Role, { id: 1, name: 'taken' });
-            }, { join: false })).rejects.toSatisfy(isDatabaseUniqueViolationError);
+            }, { join: false, serialized: true })).rejects.toSatisfy(isDatabaseUniqueViolationError);
 
             await manager.insert(Role, { id: 4, name: 'd' });
         }, options);
@@ -829,21 +856,19 @@ describe('src/database/transaction (serialized, better-sqlite3)', () => {
         expect(await readNames()).toEqual(['a', 'b', 'd']);
     });
 
-    it('should join without repeating the options, and abort the opening call', async () => {
-        const failure = new Error('refused reference');
+    it('should need the option in a joined call as well', async () => {
+        await runInTransaction(dataSource, async (manager) => {
+            await expect(runInTransaction(manager, async () => 'joined')).rejects.toBeInstanceOf(DriverError);
 
-        const error = await runInTransaction(dataSource, async (manager) => {
-            await manager.insert(Role, { id: 2, name: 'b' });
-
-            await runInTransaction(manager, async (joined, { abort }) => {
+            await expect(runInTransaction(manager, async (joined) => {
                 expect(joined).toBe(manager);
-                abort(failure);
-            });
-        }, { serialized: true }).catch((e) => e);
+                await joined.insert(Role, { id: 2, name: 'b' });
 
-        expect(error).toBeInstanceOf(DriverError);
-        expect(error.cause).toBe(failure);
-        expect(await readNames()).toEqual(['a']);
+                return 'joined';
+            }, { serialized: true })).resolves.toEqual('joined');
+        }, { serialized: true });
+
+        expect(await readNames()).toEqual(['a', 'b']);
     });
 
     it('should not let a savepoint undo an abort of the outer call without abortOnFailure', async () => {
@@ -856,7 +881,7 @@ describe('src/database/transaction (serialized, better-sqlite3)', () => {
                 abort(failure);
 
                 throw new Error('nested');
-            }, { join: false }).catch(() => undefined);
+            }, { join: false, serialized: true }).catch(() => undefined);
         }, { serialized: true }).catch((e) => e);
 
         expect(error).toBeInstanceOf(DriverError);

@@ -20,8 +20,9 @@ export type TransactionOptions = {
      * statements are refused before they are sent, and the call rejects with
      * a DriverError which has the first failure as `cause`, also if the
      * callback caught it. A savepoint (`join: false`) still confines a
-     * failure. A joined call has no say in it. A nested call (`join: false`)
-     * inherits it, and can switch it on for its savepoint.
+     * failure. It is the option of the call which opens the transaction or
+     * the savepoint: a joined call has no say in it, and a nested call
+     * (`join: false`) takes its own.
      *
      * default: false
      */
@@ -29,8 +30,8 @@ export type TransactionOptions = {
     /**
      * The caller runs one transaction at a time on this data source, so open
      * one on a driver with a single shared connection (the sqlite family)
-     * too. Decided by the call which opens the transaction; calls inside
-     * of it inherit it. No effect on mongodb, whose transactions are no-ops.
+     * too. Calls inside of it need the option as well. No effect on mongodb,
+     * whose transactions are no-ops.
      *
      * default: false
      */
@@ -39,10 +40,11 @@ export type TransactionOptions = {
 
 export type TransactionContext = {
     /**
-     * End the transaction for a failure no statement raised: further
-     * statements are refused, and the call which opened the transaction
-     * rejects with a DriverError which has `error` as `cause`. The first
-     * failure wins. In a nested call (`join: false`) it ends the savepoint.
+     * End the transaction of this call for a failure no statement raised:
+     * further statements are refused, and the call rejects with a
+     * DriverError which has `error` as `cause`. The first failure wins. In
+     * a nested call (`join: false`) it ends the savepoint. A joined call
+     * opened nothing: it only rejects, as if it had thrown.
      */
     abort: (error: unknown) => void,
 };
@@ -68,11 +70,6 @@ export type StatementWatch = {
      * A stream was opened: its failure can arrive after the callback is done.
      */
     streamed: boolean,
-    abortOnFailure: boolean,
-    /**
-     * Opened on a shared connection, on the caller's promise.
-     */
-    serialized: boolean,
     abort: (error: unknown) => void,
     /**
      * The callback is done, what follows is the commit or rollback.

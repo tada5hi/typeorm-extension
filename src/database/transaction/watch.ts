@@ -51,30 +51,6 @@ export function readSavepointStatement(sql: string) : SavepointStatement | undef
 }
 
 /**
- * The watches open on a query runner, the innermost last. They are kept on
- * the query runner itself, so they go with it. Not in its `data`: typeorm
- * replaces that object for the time of a save() with a `data` option.
- */
-function readStatementWatches(queryRunner: QueryRunner) : StatementWatch[] {
-    const key = Symbol.for('typeorm-extension:statement-watches');
-    const holder = queryRunner as QueryRunner & { [key: symbol]: StatementWatch[] | undefined };
-
-    if (!holder[key]) {
-        Object.defineProperty(holder, key, { value: [], enumerable: false });
-    }
-
-    return holder[key] as StatementWatch[];
-}
-
-/**
- * The watch of the innermost transaction the helper has open on the query
- * runner, which a joined call aborts.
- */
-export function findStatementWatch(queryRunner: QueryRunner | undefined) : StatementWatch | undefined {
-    return queryRunner ? readStatementWatches(queryRunner).at(-1) : undefined;
-}
-
-/**
  * Watch the statements of an open transaction until stop(). Once the
  * transaction is over, every further statement is refused before it is sent:
  * after the server ended it, after abort(), and with `abortOnFailure` after
@@ -96,7 +72,7 @@ export function findStatementWatch(queryRunner: QueryRunner | undefined) : State
  */
 export function watchStatements(
     manager: EntityManager,
-    options: { abortOnFailure?: boolean, serialized?: boolean } = {},
+    options: { abortOnFailure?: boolean } = {},
 ) : StatementWatch {
     const { queryRunner } = manager;
     const { type } = manager.dataSource.options;
@@ -135,8 +111,6 @@ export function watchStatements(
         aborted: false,
         finished: false,
         streamed: false,
-        abortOnFailure,
-        serialized: !!options.serialized,
         abort,
         stop: () => {
             stopped = true;
@@ -330,16 +304,7 @@ export function watchStatements(
         if (queryRunner.stream === streamed) {
             queryRunner.stream = stream;
         }
-
-        const watches = readStatementWatches(queryRunner);
-        const index = watches.indexOf(watch);
-
-        if (index !== -1) {
-            watches.splice(index, 1);
-        }
     };
-
-    readStatementWatches(queryRunner).push(watch);
 
     if (queued || DRIVERS_ABORTING.includes(type)) {
         install(abortOnFailure);

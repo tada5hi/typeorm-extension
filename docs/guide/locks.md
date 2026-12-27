@@ -227,25 +227,27 @@ await runInTransaction(dataSource, async (manager, { abort }) => {
 ```
 
 - Statements are sent one at a time: of several started together, those behind a failed one are refused.
-- A savepoint still confines a failure. A nested call (`join: false`) inherits the option, so it rejects when its
-  callback caught a failure, and the outer transaction goes on. It can also switch the option on for its savepoint
-  alone, but not off.
-- A joined call can not switch the option on or off, and its `abort` ends the transaction of the opening call.
+- A savepoint still confines a failure. Pass the option to a nested call (`join: false`) as well: it then rejects
+  when its callback caught a failure, and the outer transaction goes on. Without it, a failure caught inside the
+  nested call still ends the outer transaction, unless the savepoint is rolled back.
+- The option belongs to the call which opens the transaction or the savepoint. A joined call opens nothing, so the
+  option has no effect there, and its `abort` only makes the joined call reject, as if it had thrown. To end the
+  outer transaction from a joined call, let that error propagate.
 - `abort` works without `abortOnFailure` too. In a nested call it ends the savepoint only, and a savepoint never undoes
   an `abort` of the call around it.
 - The errors of `queryRunner.stream()` count as well.
 - The `SELECT 1` before the commit is left out on the postgres family: the helper has seen every failure. It stays
   when the callback opened a stream, whose failure can arrive late.
 - Statements sent on the raw client of `queryRunner.connect()` are not seen.
-- Where the helper has no transaction to end (`strict: false` on sqlite, or joined into typeorm's own
-  `transaction()`), `abort` only makes that call reject. Nothing is rolled back for you.
+- Without a transaction (`strict: false` on sqlite), `abort` only makes the call reject. Nothing is rolled back for
+  you.
 
 ### On sqlite
 
 The sqlite drivers share one connection, so `runInTransaction` refuses them by default. If your code runs one
 transaction at a time on the data source, for example through a queue of its own, pass `serialized: true`: a
-transaction is opened there as well, a throw rolls back and a result commits. Calls inside of it join or nest without
-repeating the option. Anything else sent on the data source meanwhile ends up in the same transaction.
+transaction is opened there as well, a throw rolls back and a result commits. Calls inside of it need the option
+too, to join or nest. Anything else sent on the data source meanwhile ends up in the same transaction.
 
 Without `abortOnFailure` a caught failure does not stop the commit on sqlite: the other writes are stored.
 

@@ -567,8 +567,8 @@ opened it: a transaction opened through typeorm's own `transaction()` is not che
 - `DriverError` for the sqlite drivers and mongodb, before `fn` is called, unless `strict` is `false`: then no
   transaction is opened and `join` has no effect. An entity manager already in a transaction stays in it. With
   `serialized` a transaction is opened on the sqlite drivers.
-- `DriverError` when `fn` returned after `abort(error)` where the helper has no transaction to end: without one
-  (`strict: false`), or joined into one typeorm's own `transaction()` opened. Nothing is rolled back by the helper.
+- `DriverError` when `fn` returned after `abort(error)` in a call which opened no transaction: without one
+  (`strict: false`), or joined into an open one. Nothing is rolled back by that call.
 - `DriverError` for `join: false` in an open transaction on sap and spanner, before `fn` is called: typeorm has no
   savepoints there. The open transaction is left as it is.
 
@@ -692,8 +692,8 @@ export type TransactionOptions = {
      * Any failed statement ends the transaction, on every driver: further
      * statements are refused before they are sent, and the call rejects
      * with the first failure as cause. A savepoint (join: false) still
-     * confines a failure. A joined call has no say in it; a nested call
-     * inherits it, and can switch it on for its savepoint.
+     * confines a failure. It is the option of the call which opens the
+     * transaction or the savepoint: a nested call takes its own.
      *
      * default: false
      */
@@ -701,7 +701,7 @@ export type TransactionOptions = {
     /**
      * The caller runs one transaction at a time on this data source, so
      * open one on a driver with a single shared connection (the sqlite
-     * family) too. Decided by the call which opens the transaction.
+     * family) too. Calls inside of it need the option as well.
      *
      * default: false
      */
@@ -713,8 +713,8 @@ export type TransactionOptions = {
 ```typescript
 export type TransactionContext = {
     /**
-     * End the transaction for a failure no statement raised.
-     * The first failure wins.
+     * End the transaction of this call for a failure no statement raised.
+     * The first failure wins. A joined call only rejects.
      */
     abort: (error: unknown) => void,
 };

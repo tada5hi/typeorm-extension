@@ -3,12 +3,7 @@ import { InstanceChecker } from 'typeorm';
 import { DriverError } from '../../errors';
 import { readDatabaseErrorCode } from '../error';
 import type { StatementWatch, TransactionContext, TransactionOptions } from './types';
-import {
-    DRIVERS_ABORTING,
-    TRANSACTION_ABORTED,
-    findStatementWatch,
-    watchStatements,
-} from './watch';
+import { DRIVERS_ABORTING, TRANSACTION_ABORTED, watchStatements } from './watch';
 
 /**
  * Drivers which can not isolate a transaction: typeorm runs the sqlite family
@@ -38,8 +33,8 @@ export function isTransactionIsolated(type: DataSourceOptions['type']) : boolean
 }
 
 /**
- * Run the callback where the helper has no transaction of its own to end:
- * an abort can only make the call reject.
+ * Run the callback in a call which opens no transaction (none at all, or a
+ * joined one): an abort can only make the call reject.
  */
 async function runUnopened<O>(
     manager: EntityManager,
@@ -73,12 +68,9 @@ async function runUnopened<O>(
 export async function openTransaction<O>(
     manager: EntityManager,
     fn: (manager: EntityManager, context: TransactionContext) => Promise<O>,
-    options: Pick<TransactionOptions, 'abortOnFailure' | 'serialized'> = {},
+    options: Pick<TransactionOptions, 'abortOnFailure'> = {},
 ) : Promise<O> {
-    // a savepoint in a transaction which ends on any failure does so too
-    const abortOnFailure = !!options.abortOnFailure ||
-        !!findStatementWatch(manager.queryRunner)?.abortOnFailure;
-    const serialized = !!options.serialized;
+    const abortOnFailure = !!options.abortOnFailure;
 
     const probe = DRIVERS_ABORTING.includes(manager.dataSource.options.type) &&
         !manager.queryRunner?.isTransactionActive;
@@ -89,7 +81,7 @@ export async function openTransaction<O>(
 
     try {
         return await manager.transaction(async (transaction) => {
-            const current = watchStatements(transaction, { abortOnFailure, serialized });
+            const current = watchStatements(transaction, { abortOnFailure });
 
             watch = current;
 
@@ -168,11 +160,8 @@ export async function runInTransaction<O>(
     const manager = InstanceChecker.isDataSource(source) ? source.manager : source;
     const { type } = manager.dataSource.options;
 
-    const enclosing = findStatementWatch(manager.queryRunner);
-    const serialized = !!options.serialized || !!enclosing?.serialized;
-
     // mongodb has nothing to open, whatever the caller promises
-    if (!isTransactionIsolated(type) && (!serialized || type === 'mongodb')) {
+    if (!isTransactionIsolated(type) && (!options.serialized || type === 'mongodb')) {
         if (options.strict !== false) {
             throw DriverError.transactionNotSupported(type);
         }
@@ -182,8 +171,7 @@ export async function runInTransaction<O>(
 
     if (manager.queryRunner?.isTransactionActive) {
         if (options.join !== false) {
-            // the transaction is not the helper's: only this call can reject
-            return enclosing ? fn(manager, { abort: enclosing.abort }) : runUnopened(manager, fn);
+            return runUnopened(manager, fn);
         }
 
         if (DRIVERS_WITHOUT_SAVEPOINT.includes(type)) {
@@ -191,5 +179,5 @@ export async function runInTransaction<O>(
         }
     }
 
-    return openTransaction(manager, fn, { abortOnFailure: options.abortOnFailure, serialized });
+    return openTransaction(manager, fn, options);
 }

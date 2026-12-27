@@ -421,11 +421,10 @@ describe.runIf(supportsTransaction(driver))(`src/database/transaction (${driver}
             await runInTransaction(dataSource, async (manager) => {
                 await manager.update(ConstraintParent, { id: 1 }, { name: 'a1' });
 
-                // the nested call inherits the option
                 expectAborted(await capture(runInTransaction(manager, async (nested) => {
                     await nested.insert(ConstraintParent, { id: 5, name: 'e' });
                     await insertDuplicateAndCatch(nested);
-                }, { join: false })));
+                }, { join: false, ...options })));
 
                 await manager.insert(ConstraintParent, { id: 4, name: 'd' });
             }, options);
