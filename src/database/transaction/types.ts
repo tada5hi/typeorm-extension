@@ -64,6 +64,10 @@ export type StatementWatch = {
      * with abortOnFailure), until a rollback to a savepoint.
      */
     aborted: boolean,
+    /**
+     * A stream was opened: its failure can arrive after the callback is done.
+     */
+    streamed: boolean,
     abortOnFailure: boolean,
     /**
      * Opened on a shared connection, on the caller's promise.
@@ -75,4 +79,12 @@ export type StatementWatch = {
      */
     finished: boolean,
     stop: () => void,
+};
+
+/**
+ * Internal, not part of the barrel.
+ */
+export type SavepointStatement = {
+    action: 'create' | 'release' | 'rollback',
+    name: string,
 };

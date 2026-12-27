@@ -231,9 +231,12 @@ await runInTransaction(dataSource, async (manager, { abort }) => {
   callback caught a failure, and the outer transaction goes on.
 - The call which opens the transaction decides. A joined call can not switch the option on or off, and its `abort`
   ends the transaction of the opening call.
-- `abort` works without `abortOnFailure` too. In a nested call it ends the savepoint only.
+- `abort` works without `abortOnFailure` too. In a nested call it ends the savepoint only, and a savepoint never undoes
+  an `abort` of the call around it.
 - The errors of `queryRunner.stream()` count as well.
-- The `SELECT 1` before the commit is left out on the postgres family: the helper has seen every failure.
+- The `SELECT 1` before the commit is left out on the postgres family: the helper has seen every failure. It stays
+  when the callback opened a stream, whose failure can arrive late.
+- Statements sent on the raw client of `queryRunner.connect()` are not seen.
 - Where the helper has no transaction to end (`strict: false` on sqlite, or joined into typeorm's own
   `transaction()`), `abort` only makes that call reject. Nothing is rolled back for you.
 
@@ -281,7 +284,7 @@ await runInTransaction(dataSource, async (manager) => {
 - Only the call which opened the transaction checks it. When you pass the manager of typeorm's own `transaction()`, the
   helpers join it and nothing checks its commit.
 - The check costs one `SELECT 1` per transaction, on the postgres family only (postgres, cockroachdb, aurora-postgres),
-  and not with `abortOnFailure`.
+  and with `abortOnFailure` only after a stream.
 - `join: false` throws a `DriverError` inside an open transaction on sap and spanner, where typeorm has no savepoints.
 - `better-sqlite3` and the other sqlite drivers share one connection, so a transaction would mix with whatever else
   runs on it, and typeorm has no transactions on mongodb. Both throw a `DriverError` before the callback is called.

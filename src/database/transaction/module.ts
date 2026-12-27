@@ -80,9 +80,7 @@ export async function openTransaction<O>(
         !!findStatementWatch(manager.queryRunner)?.abortOnFailure;
     const serialized = !!options.serialized;
 
-    // With abortOnFailure every failure typeorm can report has been seen.
-    const probe = !abortOnFailure &&
-        DRIVERS_ABORTING.includes(manager.dataSource.options.type) &&
+    const probe = DRIVERS_ABORTING.includes(manager.dataSource.options.type) &&
         !manager.queryRunner?.isTransactionActive;
 
     let watch : StatementWatch | undefined;
@@ -111,8 +109,10 @@ export async function openTransaction<O>(
                 throw DriverError.transactionAborted(current.failure);
             }
 
-            // A savepoint needs no probe: its release fails when aborted.
-            if (probe) {
+            // A savepoint needs no probe: its release fails when aborted. With
+            // abortOnFailure every failure has been seen, but that of a
+            // stream which is still open.
+            if (probe && (!abortOnFailure || current.streamed)) {
                 await transaction.query('SELECT 1');
             }
 

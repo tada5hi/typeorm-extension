@@ -10,7 +10,8 @@ import {
     vi,
 } from 'vitest';
 import { DriverError, isDatabaseUniqueViolationError, runInTransaction } from '../../../../src';
-import { isTransactionIsolated } from '../../../../src/database/transaction/module';
+import { isTransactionIsolated, openTransaction } from '../../../../src/database/transaction/module';
+import { readSavepointStatement } from '../../../../src/database/transaction/watch';
 import { Role } from '../../../data/entity/role';
 import { createDataSource, createDataSourceOptions } from '../../../data/typeorm/factory';
 
@@ -104,6 +105,38 @@ describe('src/database/transaction (drivers without savepoints)', () => {
         expect(fn).not.toHaveBeenCalled();
 
         await expect(runInTransaction(manager, async () => 'joined')).resolves.toEqual('joined');
+    });
+});
+
+describe('src/database/transaction (watch)', () => {
+    it.each([
+        ['SAVEPOINT typeorm_1', { action: 'create', name: 'typeorm_1' }],
+        ['RELEASE SAVEPOINT typeorm_1', { action: 'release', name: 'typeorm_1' }],
+        ['ROLLBACK TO SAVEPOINT typeorm_2', { action: 'rollback', name: 'typeorm_2' }],
+        // mssql
+        ['SAVE TRANSACTION typeorm_1', { action: 'create', name: 'typeorm_1' }],
+        ['ROLLBACK TRANSACTION typeorm_1', { action: 'rollback', name: 'typeorm_1' }],
+        ['ROLLBACK', undefined],
+        ['COMMIT', undefined],
+        ['SELECT 1', undefined],
+    ])('should read what %s does to a savepoint', (sql, expected) => {
+        expect(readSavepointStatement(sql)).toEqual(expected);
+    });
+
+    it('should run without a query runner, as on mongodb', async () => {
+        // typeorm's mongodb manager has none, and its transaction() opens nothing
+        const manager = {
+            dataSource: { options: { type: 'mongodb' } },
+            transaction: (fn: (manager: EntityManager) => Promise<unknown>) => fn(manager),
+        } as unknown as EntityManager;
+        const failure = new Error('refused reference');
+
+        await expect(openTransaction(manager, async () => 'done')).resolves.toEqual('done');
+
+        const error = await openTransaction(manager, async (_, { abort }) => abort(failure)).catch((e) => e);
+
+        expect(error).toBeInstanceOf(DriverError);
+        expect(error.cause).toBe(failure);
     });
 });
 
@@ -558,6 +591,89 @@ describe('src/database/transaction (abortOnFailure, faked runner)', () => {
         // the transaction is the caller's
         await queryRunner.rollbackTransaction();
         expect(statements).toEqual(['START TRANSACTION', 'ROLLBACK']);
+    });
+
+    it('should not let a savepoint undo an abort of the outer call', async () => {
+        const { dataSource, statements } = create(failing);
+        const failure = new Error('refused reference');
+
+        const error = await runInTransaction(dataSource, async (manager, { abort }) => {
+            await runInTransaction(manager, async (inner) => {
+                abort(failure);
+                await inner.query('FAIL');
+            }, { join: false }).catch(() => undefined);
+
+            await manager.query('A').catch(() => undefined);
+        }, { abortOnFailure: true }).catch((e) => e);
+
+        expect(error).toBeInstanceOf(DriverError);
+        expect(error.cause).toBe(failure);
+        // FAIL and A are refused
+        expect(statements).toEqual([
+            'START TRANSACTION',
+            'SAVEPOINT typeorm_1',
+            'ROLLBACK TO SAVEPOINT typeorm_1',
+            'ROLLBACK',
+        ]);
+    });
+
+    it('should not let an older savepoint undo a failure before a newer one', async () => {
+        const { dataSource, statements } = create(failing);
+
+        const error = await runInTransaction(dataSource, async (manager, { abort }) => {
+            await runInTransaction(manager, async () => {
+                // by a sibling, while the savepoint is open
+                abort(boom);
+
+                throw new Error('nested');
+            }, { join: false }).catch(() => undefined);
+        }).catch((e) => e);
+
+        expect(error).toBeInstanceOf(DriverError);
+        expect(error.cause).toBe(boom);
+        expect(statements.at(-1)).toEqual('ROLLBACK');
+    });
+
+    it('should keep the probe if a stream was opened', async () => {
+        const { dataSource, statements } = create(() => []);
+        const queryRunner = dataSource.createQueryRunner();
+
+        vi.spyOn(queryRunner, 'stream').mockImplementation(async () => new EventEmitter() as any);
+
+        await runInTransaction(queryRunner.manager, async (manager) => {
+            await manager.queryRunner!.stream('SELECT');
+        }, { abortOnFailure: true });
+
+        expect(statements).toEqual(['START TRANSACTION', 'SELECT 1', 'COMMIT']);
+    });
+
+    it('should not swallow the error of a stream nobody listens to', async () => {
+        const { dataSource } = create(() => []);
+        const queryRunner = dataSource.createQueryRunner();
+        const stream = new EventEmitter();
+
+        vi.spyOn(queryRunner, 'stream').mockImplementation(async () => stream as any);
+
+        await runInTransaction(queryRunner.manager, async (manager) => {
+            await manager.queryRunner!.stream('SELECT');
+
+            expect(() => stream.emit('error', boom)).toThrow(boom);
+        }, { abortOnFailure: true }).catch(() => undefined);
+    });
+
+    it('should leave the query runner unwatched after an abort without abortOnFailure', async () => {
+        const { dataSource } = create(() => []);
+        const queryRunner = dataSource.createQueryRunner();
+        const { query, stream } = queryRunner;
+
+        await runInTransaction(queryRunner.manager, async (manager, { abort }) => {
+            abort(boom);
+
+            await expect(manager.queryRunner!.stream('SELECT')).rejects.toBeInstanceOf(DriverError);
+        }).catch(() => undefined);
+
+        expect(queryRunner.query).toBe(query);
+        expect(queryRunner.stream).toBe(stream);
     });
 
     it('should leave the query runner unwatched', async () => {
