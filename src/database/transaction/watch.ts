@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import type { DataSourceOptions, EntityManager } from 'typeorm';
+import type { DataSourceOptions, EntityManager, QueryRunner } from 'typeorm';
 import { DriverError } from '../../errors';
 import { readDatabaseErrorCode } from '../error';
 import type { StatementWatch } from './types';
@@ -27,28 +27,48 @@ const CODES_ENDING : Partial<Record<DataSourceOptions['type'], string[]>> = {
 };
 
 /**
+ * The watches open on a query runner, the innermost last.
+ */
+const WATCHES = new WeakMap<QueryRunner, StatementWatch[]>();
+
+/**
+ * The watch of the innermost transaction the helper has open on the query
+ * runner, which a joined call aborts.
+ */
+export function findStatementWatch(queryRunner: QueryRunner | undefined) : StatementWatch | undefined {
+    return queryRunner ? WATCHES.get(queryRunner)?.at(-1) : undefined;
+}
+
+/**
  * Watch the statements of an open transaction until stop(). Once the
- * transaction is over, every further statement is refused before it is sent.
+ * transaction is over, every further statement is refused before it is sent:
+ * after the server ended it, after abort(), and with `abortOnFailure` after
+ * any failed statement. A rollback is still sent, and one to a savepoint
+ * leaves the transaction usable again.
  *
- * Where the server goes on in autocommit mode, a statement is only sent when
- * the one before is answered: a deadlock could not hold back one which is
- * already on its way. The connection runs them one by one anyway.
+ * Where the server goes on in autocommit mode, and with `abortOnFailure`, a
+ * statement is only sent when the one before is answered: a failure could
+ * not hold back one which is already on its way. The connection runs them
+ * one by one anyway.
  *
  * typeorm sends all but streams through `queryRunner.query`, and has no hook
- * which could refuse one, so the method is replaced for that time. Undefined
- * for a driver on which a failure leaves the transaction usable, or which
- * refuses to go on by itself (mssql).
+ * which could refuse one, so the method is replaced for that time (and
+ * `stream` with `abortOnFailure`). On a driver on which a failure leaves the
+ * transaction usable, or which refuses to go on by itself (mssql), that
+ * only happens with `abortOnFailure`, or once abort() is called.
  */
-export function watchStatements(manager: EntityManager) : StatementWatch | undefined {
-    const { queryRunner } = manager;
+export function watchStatements(
+    manager: EntityManager,
+    options: { abortOnFailure?: boolean, serialized?: boolean } = {},
+) : StatementWatch {
+    // typeorm hands the callback of transaction() a manager with one
+    const queryRunner = manager.queryRunner as QueryRunner;
     const { type } = manager.dataSource.options;
     const codes = CODES_ENDING[type] ?? [];
+    const abortOnFailure = !!options.abortOnFailure;
+    const queued = abortOnFailure || codes.length > 0;
 
-    if (!queryRunner || (codes.length === 0 && !DRIVERS_ABORTING.includes(type))) {
-        return undefined;
-    }
-
-    const { query } = queryRunner;
+    const { query, stream } = queryRunner;
     const send = query as (sql: string, ...args: any[]) => Promise<any>;
 
     // Set while a statement runs. One sent from within it (by a subscriber
@@ -77,6 +97,10 @@ export function watchStatements(manager: EntityManager) : StatementWatch | undef
             throw DriverError.transactionAborted(watch.failure);
         }
 
+        if (watch.aborted && !sql.startsWith('ROLLBACK')) {
+            throw DriverError.transactionAborted(watch.failure);
+        }
+
         // typeorm answers a savepoint it could not create with a rollback of
         // the whole transaction.
         if (sql === 'ROLLBACK') {
@@ -89,6 +113,7 @@ export function watchStatements(manager: EntityManager) : StatementWatch | undef
             // the savepoint confined the failure
             if (sql.startsWith('ROLLBACK TO')) {
                 watch.failure = undefined;
+                watch.aborted = false;
             }
 
             return output;
@@ -98,6 +123,8 @@ export function watchStatements(manager: EntityManager) : StatementWatch | undef
             if (code && codes.includes(code)) {
                 watch.ended = true;
                 watch.failure = e;
+            } else if (abortOnFailure) {
+                fail(e);
             } else if (code && code !== TRANSACTION_ABORTED) {
                 // The first one aborted the transaction. A later one can still
                 // have its own code, e.g. a syntax error.
@@ -114,7 +141,7 @@ export function watchStatements(manager: EntityManager) : StatementWatch | undef
             return send.call(queryRunner, sql, ...args);
         }
 
-        if (codes.length === 0 || running.getStore()) {
+        if (!queued || running.getStore()) {
             return execute(sql, ...args);
         }
 
@@ -125,21 +152,94 @@ export function watchStatements(manager: EntityManager) : StatementWatch | undef
         return output;
     };
 
+    // A stream reports its failure as an event, after it has been handed out.
+    const streamed : QueryRunner['stream'] = async (...args) => {
+        if (stopped) {
+            return stream.apply(queryRunner, args);
+        }
+
+        if (watch.ended || watch.aborted) {
+            throw DriverError.transactionAborted(watch.failure);
+        }
+
+        try {
+            const output = await stream.apply(queryRunner, args);
+
+            output.once('error', (e) => {
+                if (!stopped) {
+                    fail(e);
+                }
+            });
+
+            return output;
+        } catch (e) {
+            fail(e);
+
+            throw e;
+        }
+    };
+
+    const fail = (error: unknown) => {
+        // the first failure wins
+        if (!watch.aborted && !watch.ended) {
+            watch.failure ??= error;
+        }
+
+        watch.aborted = true;
+    };
+
+    let installed = false;
+
+    const install = () => {
+        if (installed || stopped) {
+            return;
+        }
+
+        installed = true;
+        queryRunner.query = watched;
+
+        if (abortOnFailure) {
+            queryRunner.stream = streamed;
+        }
+    };
+
     const stop = () => {
         stopped = true;
 
         if (queryRunner.query === watched) {
             queryRunner.query = query;
         }
+
+        if (queryRunner.stream === streamed) {
+            queryRunner.stream = stream;
+        }
+
+        const watches = WATCHES.get(queryRunner);
+        const index = watches ? watches.indexOf(watch) : -1;
+
+        if (watches && index !== -1) {
+            watches.splice(index, 1);
+        }
     };
 
     const watch : StatementWatch = {
         ended: false,
+        aborted: false,
         finished: false,
+        abortOnFailure,
+        serialized: !!options.serialized,
+        abort: (error) => {
+            install();
+            fail(error);
+        },
         stop,
     };
 
-    queryRunner.query = watched;
+    WATCHES.set(queryRunner, [...(WATCHES.get(queryRunner) ?? []), watch]);
+
+    if (queued || DRIVERS_ABORTING.includes(type)) {
+        install();
+    }
 
     return watch;
 }

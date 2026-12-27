@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import type { DataSourceOptions, EntityManager } from 'typeorm';
 import { DataSource } from 'typeorm';
 import {
@@ -8,7 +9,7 @@ import {
     it,
     vi,
 } from 'vitest';
-import { DriverError, runInTransaction } from '../../../../src';
+import { DriverError, isDatabaseUniqueViolationError, runInTransaction } from '../../../../src';
 import { isTransactionIsolated } from '../../../../src/database/transaction/module';
 import { Role } from '../../../data/entity/role';
 import { createDataSource, createDataSourceOptions } from '../../../data/typeorm/factory';
@@ -106,29 +107,29 @@ describe('src/database/transaction (drivers without savepoints)', () => {
     });
 });
 
-describe('src/database/transaction (server drivers, faked runner)', () => {
-    // A failed probe which is no aborted transaction can not be provoked on a
-    // real server on demand, so the query of a real postgres runner is faked.
-    function create(respond: (sql: string) => unknown, type: 'postgres' | 'mysql' = 'postgres') {
-        const dataSource = new DataSource({ type, host: '127.0.0.1' });
-        const statements : string[] = [];
-        const { createQueryRunner } = dataSource;
+// A failed probe which is no aborted transaction can not be provoked on a
+// real server on demand, so the query of a real postgres runner is faked.
+function create(respond: (sql: string) => unknown, type: 'postgres' | 'mysql' = 'postgres') {
+    const dataSource = new DataSource({ type, host: '127.0.0.1' });
+    const statements : string[] = [];
+    const { createQueryRunner } = dataSource;
 
-        vi.spyOn(dataSource, 'createQueryRunner').mockImplementation((mode) => {
-            const runner = createQueryRunner.call(dataSource, mode);
+    vi.spyOn(dataSource, 'createQueryRunner').mockImplementation((mode) => {
+        const runner = createQueryRunner.call(dataSource, mode);
 
-            vi.spyOn(runner, 'query').mockImplementation(async (sql: string) => {
-                statements.push(sql);
+        vi.spyOn(runner, 'query').mockImplementation(async (sql: string) => {
+            statements.push(sql);
 
-                return respond(sql);
-            });
-
-            return runner;
+            return respond(sql);
         });
 
-        return { dataSource, statements };
-    }
+        return runner;
+    });
 
+    return { dataSource, statements };
+}
+
+describe('src/database/transaction (server drivers, faked runner)', () => {
     it('should probe once before the commit, in the opening call only', async () => {
         const { dataSource, statements } = create(() => []);
 
@@ -296,5 +297,431 @@ describe('src/database/transaction (server drivers, faked runner)', () => {
         expect(error).toBeInstanceOf(DriverError);
         expect(error.cause).toBe(deadlock);
         expect(statements).toEqual(['START TRANSACTION', 'UPDATE', 'ROLLBACK', 'LOG']);
+    });
+});
+
+describe('src/database/transaction (abortOnFailure, faked runner)', () => {
+    // no vendor code: any failure counts
+    const boom = new Error('boom');
+    const failing = (sql: string) => {
+        if (sql === 'FAIL') {
+            throw boom;
+        }
+
+        return [];
+    };
+
+    it.each(['postgres', 'mysql'] as const)('should reject on %s if the callback caught a failure, and send nothing after it', async (type) => {
+        const { dataSource, statements } = create(failing, type);
+
+        const error = await runInTransaction(dataSource, async (manager) => {
+            await manager.query('A');
+            await manager.query('FAIL').catch(() => undefined);
+
+            const refused = await manager.query('B').catch((e) => e);
+
+            expect(refused).toBeInstanceOf(DriverError);
+            expect(refused.cause).toBe(boom);
+
+            return 'done';
+        }, { abortOnFailure: true }).catch((e) => e);
+
+        expect(error).toBeInstanceOf(DriverError);
+        expect(error.cause).toBe(boom);
+        expect(statements).toEqual(['START TRANSACTION', 'A', 'FAIL', 'ROLLBACK']);
+    });
+
+    it('should send no statement of its own', async () => {
+        const { dataSource, statements } = create(() => []);
+
+        await expect(runInTransaction(dataSource, async (manager) => {
+            await manager.query('A');
+
+            return 'done';
+        }, { abortOnFailure: true })).resolves.toEqual('done');
+
+        expect(statements).toEqual(['START TRANSACTION', 'A', 'COMMIT']);
+    });
+
+    it('should rethrow a failure the callback did not catch as it is', async () => {
+        const { dataSource } = create(failing);
+
+        await expect(runInTransaction(dataSource, (manager) => manager.query('FAIL'), { abortOnFailure: true }))
+            .rejects.toBe(boom);
+    });
+
+    it('should refuse what is queued behind a failure', async () => {
+        const { dataSource, statements } = create(async (sql) => {
+            await new Promise((resolve) => {
+                setImmediate(resolve);
+            });
+
+            return failing(sql);
+        });
+
+        await expect(runInTransaction(dataSource, async (manager) => {
+            const results = await Promise.allSettled([manager.query('FAIL'), manager.query('A'), manager.query('B')]);
+
+            expect(results.map((result) => result.status)).toEqual(['rejected', 'rejected', 'rejected']);
+        }, { abortOnFailure: true })).rejects.toBeInstanceOf(DriverError);
+
+        expect(statements).toEqual(['START TRANSACTION', 'FAIL', 'ROLLBACK']);
+    });
+
+    it('should let a savepoint confine a failure', async () => {
+        const { dataSource, statements } = create(failing);
+
+        await expect(runInTransaction(dataSource, async (manager) => {
+            // inherits abortOnFailure: the nested call rejects although it caught
+            const nested = await runInTransaction(manager, async (inner) => {
+                await inner.query('FAIL').catch(() => undefined);
+            }, { join: false }).catch((e) => e);
+
+            expect(nested).toBeInstanceOf(DriverError);
+            expect(nested.cause).toBe(boom);
+
+            await manager.query('A');
+
+            return 'done';
+        }, { abortOnFailure: true })).resolves.toEqual('done');
+
+        expect(statements).toEqual([
+            'START TRANSACTION',
+            'SAVEPOINT typeorm_1',
+            'FAIL',
+            'ROLLBACK TO SAVEPOINT typeorm_1',
+            'A',
+            'COMMIT',
+        ]);
+    });
+
+    it('should let a savepoint of typeorm confine a failure', async () => {
+        const { dataSource, statements } = create(failing);
+
+        await runInTransaction(dataSource, async (manager) => {
+            await manager.transaction((inner) => inner.query('FAIL')).catch(() => undefined);
+            await manager.query('A');
+        }, { abortOnFailure: true });
+
+        expect(statements.slice(-2)).toEqual(['A', 'COMMIT']);
+    });
+
+    it('should refuse a savepoint after a failure', async () => {
+        const { dataSource, statements } = create(failing);
+
+        const error = await runInTransaction(dataSource, async (manager) => {
+            await manager.query('FAIL').catch(() => undefined);
+            await runInTransaction(manager, async () => undefined, { join: false }).catch(() => undefined);
+        }, { abortOnFailure: true }).catch((e) => e);
+
+        expect(error).toBeInstanceOf(DriverError);
+        expect(error.cause).toBe(boom);
+        expect(statements).toEqual(['START TRANSACTION', 'FAIL', 'ROLLBACK']);
+    });
+
+    it('should refuse a subscriber which writes on before the commit', async () => {
+        const { dataSource, statements } = create(failing);
+
+        dataSource.subscribers.push({
+            beforeTransactionCommit: async ({ queryRunner }) => {
+                await queryRunner.query('FAIL').catch(() => undefined);
+                await queryRunner.query('INSERT').catch(() => undefined);
+            },
+        });
+
+        const error = await runInTransaction(dataSource, async () => 'done', { abortOnFailure: true })
+            .catch((e) => e);
+
+        // typeorm's commit is refused, with the failure as cause
+        expect(error).toBeInstanceOf(DriverError);
+        expect(error.cause).toBe(boom);
+        expect(statements).toEqual(['START TRANSACTION', 'FAIL', 'ROLLBACK']);
+    });
+
+    it('should count the error of a stream', async () => {
+        const { dataSource, statements } = create(() => []);
+        const queryRunner = dataSource.createQueryRunner();
+        const stream = new EventEmitter();
+        const original = vi.spyOn(queryRunner, 'stream').mockImplementation(async () => stream as any);
+
+        const error = await runInTransaction(queryRunner.manager, async (manager) => {
+            const output = await manager.queryRunner!.stream('SELECT');
+
+            output.on('error', () => undefined);
+            output.emit('error', boom);
+
+            await expect(manager.queryRunner!.stream('SELECT')).rejects.toBeInstanceOf(DriverError);
+        }, { abortOnFailure: true }).catch((e) => e);
+
+        expect(error).toBeInstanceOf(DriverError);
+        expect(error.cause).toBe(boom);
+        expect(original).toHaveBeenCalledTimes(1);
+        expect(statements).toEqual(['START TRANSACTION', 'ROLLBACK']);
+
+        // no longer watched
+        await queryRunner.stream('SELECT');
+        expect(original).toHaveBeenCalledTimes(2);
+    });
+
+    it('should abort without a failed statement, and keep the first failure', async () => {
+        const { dataSource, statements } = create(() => []);
+        const first = new Error('refused reference');
+
+        const error = await runInTransaction(dataSource, async (manager, { abort }) => {
+            await manager.query('A');
+            abort(first);
+            abort(new Error('second'));
+
+            const refused = await manager.query('B').catch((e) => e);
+
+            expect(refused).toBeInstanceOf(DriverError);
+            expect(refused.cause).toBe(first);
+
+            return 'done';
+        }).catch((e) => e);
+
+        expect(error).toBeInstanceOf(DriverError);
+        expect(error.cause).toBe(first);
+        // not abortOnFailure: the probe is the helper's, but never reached
+        expect(statements).toEqual(['START TRANSACTION', 'A', 'ROLLBACK']);
+    });
+
+    it('should keep a failed statement as cause if abort follows', async () => {
+        const { dataSource } = create(failing);
+
+        const error = await runInTransaction(dataSource, async (manager, { abort }) => {
+            await manager.query('FAIL').catch(() => undefined);
+            abort(new Error('later'));
+        }, { abortOnFailure: true }).catch((e) => e);
+
+        expect(error.cause).toBe(boom);
+    });
+
+    it('should reach the opening call if a joined call aborts', async () => {
+        const { dataSource, statements } = create(() => [], 'mysql');
+        const failure = new Error('refused reference');
+
+        const error = await runInTransaction(dataSource, async (manager) => {
+            await runInTransaction(manager, async (joined, { abort }) => {
+                abort(failure);
+            });
+
+            await expect(manager.query('A')).rejects.toBeInstanceOf(DriverError);
+        }).catch((e) => e);
+
+        expect(error).toBeInstanceOf(DriverError);
+        expect(error.cause).toBe(failure);
+        expect(statements).not.toContain('A');
+    });
+
+    it('should end only the savepoint if a nested call aborts', async () => {
+        const { dataSource, statements } = create(() => []);
+        const failure = new Error('refused reference');
+
+        await runInTransaction(dataSource, async (manager) => {
+            const nested = await runInTransaction(manager, async (inner, { abort }) => {
+                abort(failure);
+            }, { join: false }).catch((e) => e);
+
+            expect(nested).toBeInstanceOf(DriverError);
+            expect(nested.cause).toBe(failure);
+
+            await manager.query('A');
+        });
+
+        expect(statements).toEqual([
+            'START TRANSACTION',
+            'SAVEPOINT typeorm_1',
+            'ROLLBACK TO SAVEPOINT typeorm_1',
+            'A',
+            'SELECT 1',
+            'COMMIT',
+        ]);
+    });
+
+    it('should reject a joined call which aborts in a transaction the helper did not open', async () => {
+        const { dataSource, statements } = create(() => []);
+        const queryRunner = dataSource.createQueryRunner();
+        const failure = new Error('refused reference');
+
+        await queryRunner.startTransaction();
+
+        const error = await runInTransaction(queryRunner.manager, async (manager, { abort }) => {
+            abort(failure);
+
+            return 'done';
+        }).catch((e) => e);
+
+        expect(error).toBeInstanceOf(DriverError);
+        expect(error.cause).toBe(failure);
+
+        // the transaction is the caller's
+        await queryRunner.rollbackTransaction();
+        expect(statements).toEqual(['START TRANSACTION', 'ROLLBACK']);
+    });
+
+    it('should leave the query runner unwatched', async () => {
+        const { dataSource, statements } = create(failing, 'mysql');
+        const queryRunner = dataSource.createQueryRunner();
+        const { query, stream } = queryRunner;
+
+        await runInTransaction(queryRunner.manager, async (manager, { abort }) => {
+            abort(boom);
+        }, { abortOnFailure: true }).catch(() => undefined);
+
+        expect(queryRunner.query).toBe(query);
+        expect(queryRunner.stream).toBe(stream);
+
+        await queryRunner.query('SELECT 2');
+        expect(statements.at(-1)).toEqual('SELECT 2');
+    });
+});
+
+describe('src/database/transaction (serialized, better-sqlite3)', () => {
+    let dataSource : DataSource;
+
+    const options = { abortOnFailure: true, serialized: true };
+
+    async function readNames() : Promise<string[]> {
+        const rows = await dataSource.getRepository(Role).find({ order: { id: 'ASC' } });
+
+        return rows.map((row) => row.name);
+    }
+
+    beforeEach(async () => {
+        dataSource = createDataSource({
+            ...createDataSourceOptions(),
+            synchronize: true,
+        });
+        await dataSource.initialize();
+        await dataSource.getRepository(Role).insert({ id: 1, name: 'a' });
+    });
+
+    afterEach(async () => {
+        await dataSource.destroy();
+    });
+
+    it('should commit a result', async () => {
+        await expect(runInTransaction(dataSource, async (manager) => {
+            expect(manager.queryRunner?.isTransactionActive).toBe(true);
+            await manager.insert(Role, { id: 2, name: 'b' });
+
+            return 'done';
+        }, { serialized: true })).resolves.toEqual('done');
+
+        expect(await readNames()).toEqual(['a', 'b']);
+    });
+
+    it('should roll back a throw', async () => {
+        await expect(runInTransaction(dataSource, async (manager) => {
+            await manager.insert(Role, { id: 2, name: 'b' });
+
+            throw new Error('boom');
+        }, { serialized: true })).rejects.toThrow('boom');
+
+        expect(await readNames()).toEqual(['a']);
+    });
+
+    it('should commit the other writes after a caught failure without abortOnFailure', async () => {
+        await runInTransaction(dataSource, async (manager) => {
+            await manager.insert(Role, { id: 2, name: 'b' });
+            await manager.insert(Role, { id: 1, name: 'taken' }).catch(() => undefined);
+        }, { serialized: true });
+
+        expect(await readNames()).toEqual(['a', 'b']);
+    });
+
+    it('should reject with a caught unique violation as cause, and store nothing', async () => {
+        const error = await runInTransaction(dataSource, async (manager) => {
+            await manager.insert(Role, { id: 2, name: 'b' });
+            await manager.insert(Role, { id: 1, name: 'taken' }).catch(() => undefined);
+
+            const refused = await manager.insert(Role, { id: 3, name: 'c' }).catch((e) => e);
+
+            expect(refused).toBeInstanceOf(DriverError);
+            expect(isDatabaseUniqueViolationError(refused.cause)).toBe(true);
+        }, options).catch((e) => e);
+
+        expect(error).toBeInstanceOf(DriverError);
+        expect(isDatabaseUniqueViolationError(error.cause)).toBe(true);
+        expect(await readNames()).toEqual(['a']);
+    });
+
+    it('should reject with what abort was given as cause, and store nothing', async () => {
+        const failure = new Error('refused reference');
+
+        const error = await runInTransaction(dataSource, async (manager, { abort }) => {
+            await manager.insert(Role, { id: 2, name: 'b' });
+            abort(failure);
+        }, options).catch((e) => e);
+
+        expect(error).toBeInstanceOf(DriverError);
+        expect(error.cause).toBe(failure);
+        expect(await readNames()).toEqual(['a']);
+    });
+
+    it('should not end the outer transaction for a failure a savepoint confined', async () => {
+        await runInTransaction(dataSource, async (manager) => {
+            await manager.insert(Role, { id: 2, name: 'b' });
+
+            await expect(runInTransaction(manager, async (nested) => {
+                await nested.insert(Role, { id: 3, name: 'c' });
+                await nested.insert(Role, { id: 1, name: 'taken' });
+            }, { join: false })).rejects.toSatisfy(isDatabaseUniqueViolationError);
+
+            await manager.insert(Role, { id: 4, name: 'd' });
+        }, options);
+
+        expect(await readNames()).toEqual(['a', 'b', 'd']);
+    });
+
+    it('should join without repeating the options, and abort the opening call', async () => {
+        const failure = new Error('refused reference');
+
+        const error = await runInTransaction(dataSource, async (manager) => {
+            await manager.insert(Role, { id: 2, name: 'b' });
+
+            await runInTransaction(manager, async (joined, { abort }) => {
+                expect(joined).toBe(manager);
+                abort(failure);
+            });
+        }, { serialized: true }).catch((e) => e);
+
+        expect(error).toBeInstanceOf(DriverError);
+        expect(error.cause).toBe(failure);
+        expect(await readNames()).toEqual(['a']);
+    });
+
+    it('should leave the shared connection usable', async () => {
+        await runInTransaction(dataSource, async (manager) => {
+            await manager.insert(Role, { id: 1, name: 'taken' }).catch(() => undefined);
+        }, options).catch(() => undefined);
+
+        await dataSource.getRepository(Role).insert({ id: 2, name: 'b' });
+        await runInTransaction(dataSource, (manager) => manager.insert(Role, { id: 3, name: 'c' }), options);
+
+        expect(await readNames()).toEqual(['a', 'b', 'c']);
+    });
+
+    it('should reject an abort without a transaction', async () => {
+        const failure = new Error('refused reference');
+
+        const error = await runInTransaction(dataSource, async (manager, { abort }) => {
+            await manager.insert(Role, { id: 2, name: 'kept' });
+            abort(failure);
+        }, { strict: false }).catch((e) => e);
+
+        expect(error).toBeInstanceOf(DriverError);
+        expect(error.cause).toBe(failure);
+        // nothing was open to roll back
+        expect(await readNames()).toEqual(['a', 'kept']);
+    });
+
+    it('should still refuse mongodb', async () => {
+        const manager = { dataSource: { options: { type: 'mongodb' } } } as unknown as EntityManager;
+        const fn = vi.fn();
+
+        await expect(runInTransaction(manager, fn, { serialized: true })).rejects.toBeInstanceOf(DriverError);
+        expect(fn).not.toHaveBeenCalled();
     });
 });

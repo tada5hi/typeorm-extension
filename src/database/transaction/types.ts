@@ -15,6 +15,36 @@ export type TransactionOptions = {
      * default: true
      */
     strict?: boolean,
+    /**
+     * Any failed statement ends the transaction, on every driver: further
+     * statements are refused before they are sent, and the call rejects with
+     * a DriverError which has the first failure as `cause`, also if the
+     * callback caught it. A savepoint (`join: false`) still confines a
+     * failure. Decided by the call which opens the transaction; a nested
+     * call inherits it.
+     *
+     * default: false
+     */
+    abortOnFailure?: boolean,
+    /**
+     * The caller runs one transaction at a time on this data source, so open
+     * one on a driver with a single shared connection (the sqlite family)
+     * too. Decided by the call which opens the transaction; calls inside
+     * of it inherit it. No effect on mongodb, whose transactions are no-ops.
+     *
+     * default: false
+     */
+    serialized?: boolean,
+};
+
+export type TransactionContext = {
+    /**
+     * End the transaction for a failure no statement raised: further
+     * statements are refused, and the call which opened the transaction
+     * rejects with a DriverError which has `error` as `cause`. The first
+     * failure wins. In a nested call (`join: false`) it ends the savepoint.
+     */
+    abort: (error: unknown) => void,
 };
 
 /**
@@ -29,6 +59,17 @@ export type StatementWatch = {
      * The transaction is over on the server.
      */
     ended: boolean,
+    /**
+     * The transaction is over for the helper (abort(), or a failed statement
+     * with abortOnFailure), until a rollback to a savepoint.
+     */
+    aborted: boolean,
+    abortOnFailure: boolean,
+    /**
+     * Opened on a shared connection, on the caller's promise.
+     */
+    serialized: boolean,
+    abort: (error: unknown) => void,
     /**
      * The callback is done, what follows is the commit or rollback.
      */

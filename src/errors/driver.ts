@@ -40,6 +40,13 @@ export class DriverError extends TypeormExtensionError {
         );
     }
 
+    static transactionAbortedUnopened(cause: unknown) {
+        return new DriverError(
+            'The callback aborted, but the transaction helper has no transaction open to roll back.',
+            { cause },
+        );
+    }
+
     static columnConversionExpressionNotSupported(driverName: string) {
         return new DriverError(
             `A conversion expression (\`using\`) can not be expressed for the driver ${driverName}, ` +

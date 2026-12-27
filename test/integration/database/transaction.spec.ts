@@ -7,6 +7,7 @@ import {
     describe,
     expect,
     it,
+    vi,
 } from 'vitest';
 import {
     DriverError,
@@ -367,6 +368,100 @@ describe.runIf(supportsTransaction(driver))(`src/database/transaction (${driver}
             }
 
             expect(await readNames()).toEqual(['other', 'b']);
+        });
+    });
+
+    describe('with abortOnFailure', () => {
+        const options = { abortOnFailure: true };
+
+        function expectAborted(error: unknown) {
+            expect(error).toBeInstanceOf(DriverError);
+            expect(isDatabaseUniqueViolationError((error as DriverError).cause)).toBe(true);
+        }
+
+        it('should reject with a caught failure as cause, and store nothing', async () => {
+            expectAborted(await capture(runInTransaction(dataSource, async (manager) => {
+                await manager.update(ConstraintParent, { id: 1 }, { name: 'a1' });
+                await insertDuplicateAndCatch(manager);
+
+                return 'done';
+            }, options)));
+
+            expect(await readNames()).toEqual(['a', 'b']);
+        });
+
+        it('should refuse a statement after the caught failure, with the same cause', async () => {
+            expectAborted(await capture(runInTransaction(dataSource, async (manager) => {
+                await insertDuplicateAndCatch(manager);
+
+                // let through, this is what the call rejects with
+                await manager.update(ConstraintParent, { id: 1 }, { name: 'a1' });
+            }, options)));
+
+            expect(await readNames()).toEqual(['a', 'b']);
+        });
+
+        it('should reject with what abort was given as cause, and store nothing', async () => {
+            const failure = new Error('refused reference');
+
+            const error = await capture(runInTransaction(dataSource, async (manager, { abort }) => {
+                await manager.update(ConstraintParent, { id: 1 }, { name: 'a1' });
+                abort(failure);
+
+                expect(await capture(manager.update(ConstraintParent, { id: 2 }, { name: 'b1' })))
+                    .toBeInstanceOf(DriverError);
+            }, options));
+
+            expect(error).toBeInstanceOf(DriverError);
+            expect((error as DriverError).cause).toBe(failure);
+            expect(await readNames()).toEqual(['a', 'b']);
+        });
+
+        it('should not end the outer transaction for a failure a savepoint confined', async () => {
+            await runInTransaction(dataSource, async (manager) => {
+                await manager.update(ConstraintParent, { id: 1 }, { name: 'a1' });
+
+                // the nested call inherits the option
+                expectAborted(await capture(runInTransaction(manager, async (nested) => {
+                    await nested.insert(ConstraintParent, { id: 5, name: 'e' });
+                    await insertDuplicateAndCatch(nested);
+                }, { join: false })));
+
+                await manager.insert(ConstraintParent, { id: 4, name: 'd' });
+            }, options);
+
+            expect(await readNames()).toEqual(['a1', 'b', 'd']);
+        });
+
+        it('should send no statement of its own', async () => {
+            const statements : string[] = [];
+            const { createQueryRunner } = dataSource;
+            const spy = vi.spyOn(dataSource, 'createQueryRunner').mockImplementation((mode) => {
+                const runner = createQueryRunner.call(dataSource, mode);
+                const { query } = runner;
+
+                runner.query = ((sql: string, ...args: any[]) => {
+                    statements.push(sql);
+
+                    return (query as (...input: any[]) => Promise<any>).call(runner, sql, ...args);
+                }) as QueryRunner['query'];
+
+                return runner;
+            });
+
+            try {
+                await runInTransaction(dataSource, async (manager) => {
+                    await manager.update(ConstraintParent, { id: 1 }, { name: 'a1' });
+                }, options);
+            } finally {
+                spy.mockRestore();
+            }
+
+            // what is left is how the driver opens and ends a transaction
+            const own = statements.filter((sql) => !/^(START TRANSACTION|BEGIN|COMMIT|SET TRANSACTION|(RELEASE )?SAVEPOINT cockroach_restart)/.test(sql));
+
+            expect(own).toHaveLength(1);
+            expect(own[0]).toMatch(/^UPDATE/);
         });
     });
 
