@@ -543,10 +543,13 @@ Run a callback in a transaction and resolve what it returns. A throw rolls the t
 ```typescript
 declare function runInTransaction<O>(
     source: DataSource | EntityManager,
-    fn: (manager: EntityManager) => Promise<O>,
+    fn: (manager: EntityManager, context: TransactionContext) => Promise<O>,
     options?: TransactionOptions,
 ): Promise<O>;
 ```
+
+With `abortOnFailure` any failed statement ends the transaction, on every driver. `context.abort(error)` ends it
+for a failure no statement raised, with or without that option. See [Transaction](./locks#abort-on-any-failure).
 
 An `EntityManager` which is already in a transaction is joined: `fn` runs in it, and only the call which opened the
 transaction commits it, checks it or rolls it back. With `join: false` a savepoint is nested instead, so a failure
@@ -558,8 +561,14 @@ opened it: a transaction opened through typeorm's own `transaction()` is not che
 - `DriverError` when `fn` returned although a failed statement aborted the transaction (postgres, cockroachdb) or a
   deadlock ended it (mysql, mariadb). The error of that statement is the `cause`, and nothing is stored. After a
   deadlock, further statements of `fn` are refused with the same error, except those sent with `queryRunner.stream()`. An error `fn` throws is rethrown unchanged.
+- `DriverError` when `fn` returned after `abort(error)`, or with `abortOnFailure` after any failed statement. The
+  first failure is the `cause`, and nothing is stored. Further statements of `fn` are refused with the same error
+  before they are sent.
 - `DriverError` for the sqlite drivers and mongodb, before `fn` is called, unless `strict` is `false`: then no
-  transaction is opened and `join` has no effect. An entity manager already in a transaction stays in it.
+  transaction is opened and `join` has no effect. An entity manager already in a transaction stays in it. With
+  `serialized` a transaction is opened on the sqlite drivers.
+- `DriverError` when `fn` returned after `abort(error)` where the helper has no transaction to end: without one
+  (`strict: false`), or joined into one typeorm's own `transaction()` opened. Nothing is rolled back by the helper.
 - `DriverError` for `join: false` in an open transaction on sap and spanner, before `fn` is called: typeorm has no
   savepoints there. The open transaction is left as it is.
 
@@ -679,6 +688,34 @@ export type TransactionOptions = {
      * default: true
      */
     strict?: boolean,
+    /**
+     * Any failed statement ends the transaction, on every driver: further
+     * statements are refused before they are sent, and the call rejects
+     * with the first failure as cause. A savepoint (join: false) still
+     * confines a failure. Decided by the call which opens the transaction.
+     *
+     * default: false
+     */
+    abortOnFailure?: boolean,
+    /**
+     * The caller runs one transaction at a time on this data source, so
+     * open one on a driver with a single shared connection (the sqlite
+     * family) too. Decided by the call which opens the transaction.
+     *
+     * default: false
+     */
+    serialized?: boolean,
+};
+```
+
+## TransactionContext
+```typescript
+export type TransactionContext = {
+    /**
+     * End the transaction for a failure no statement raised.
+     * The first failure wins.
+     */
+    abort: (error: unknown) => void,
 };
 ```
 

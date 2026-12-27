@@ -106,7 +106,8 @@ const drift = await getSchemaDrift(dataSource, { skipWithoutMigrations: true });
 - `withDatabaseLock` and `withLockedEntity` throw a `DriverError` on sqlite. With `strict: false` they run the
   callback without a lock. `withLockedEntity` still reads the row and runs the callback in a transaction.
 - `runInTransaction` throws a `DriverError` on sqlite as well. With `strict: false` it runs the callback without
-  opening a transaction.
+  opening a transaction. With `serialized: true` it opens one, which is safe as long as the test runs one
+  transaction at a time on the data source.
 - `getSchemaDrift` works on sqlite. With `skipWithoutMigrations: true` it reports no drift, without inspecting the
   schema, when the data source has no migrations. The same call then checks real drift where migrations build the
   schema.

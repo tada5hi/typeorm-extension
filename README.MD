@@ -577,6 +577,10 @@ await runInTransaction(dataSource, async (manager) => {
 |----------|-----------|---------|---------------------------------------------------------------------------------------------------------------------|
 | `join`   | `boolean` | `true`  | Join a transaction open on the entity manager. `false` nests a savepoint, which confines a failure.                 |
 | `strict` | `boolean` | `true`  | Throw a `DriverError` on sqlite drivers and mongodb. `false` runs `fn` without opening one there (e.g. in tests). |
+| `abortOnFailure` | `boolean` | `false` | Any failed statement ends the transaction, on every driver: further statements are refused, and the call rejects with the first failure as `cause`. |
+| `serialized` | `boolean` | `false` | You run one transaction at a time on the data source, so open one on the sqlite drivers too. |
+
+`fn` receives a second argument: `abort(error)` ends the transaction for a failure no statement raised.
 
 ### Error Classification
 

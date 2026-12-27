@@ -130,7 +130,7 @@ Output:
 - `SchemaDriftError` is thrown by `assertSchemaMatchesMetadata()` and carries the reconciling `statements` (its message lists them, so an unhandled throw in CI is already the report).
 - `SchemaAlterationError` is thrown by the guarded alter helpers when the database is in neither the expected nor the desired state and `strict` is on (the default).
 - `DatabaseLockError` is thrown by `withDatabaseLock()` when the lock can not be acquired within `timeout` (`timeout`), the query runner already has an open transaction (`transactionActive`) or `fn` left one open (`transactionLeftOpen`); `DriverError.lockNotSupported()` on a driver without a real advisory lock (or, for `withLockedEntity`, without a row lock), `DriverError.lockNowaitNotSupported()` for `onLocked` on mssql.
-- `DriverError.transactionNotSupported()` is thrown by `runInTransaction()` on a driver which can not isolate a transaction, `DriverError.transactionAborted()` by it and `withLockedEntity()` when a failed statement aborted the transaction.
+- `DriverError.transactionNotSupported()` is thrown by `runInTransaction()` on a driver which can not isolate a transaction, `DriverError.transactionAborted()` by it and `withLockedEntity()` when a failure (a statement, or `abort()`) aborted the transaction.
 - Anywhere else, library code lets the underlying error (TypeORM, the native driver, a factory callback, file-system) propagate. **Do not wrap errors just to add a message** — wrap only when you need a typed error the caller can catch.
 
 ## File Structure (architecture → paths)

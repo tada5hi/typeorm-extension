@@ -35,7 +35,7 @@ export class DriverError extends TypeormExtensionError {
 
     static transactionAborted(cause: unknown) {
         return new DriverError(
-            'The transaction can not be committed: a failed statement aborted it, and it has been rolled back.',
+            'The transaction can not be committed: a failure aborted it, and it has been rolled back.',
             { cause },
         );
     }

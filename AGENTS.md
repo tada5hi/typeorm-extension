@@ -8,7 +8,7 @@ A TypeScript library that extends [TypeORM](https://typeorm.io) with:
 - A schema-drift assertion (`getSchemaDrift` / `assertSchemaMatchesMetadata`) plus guarded, idempotent rename/alter helpers for repair migrations.
 - A named advisory lock (`withDatabaseLock`) to serialize work such as migrations across processes (postgres, mysql, mariadb).
 - A row-level locked read-modify-write (`withLockedEntity`): one row read with a write lock (`FOR UPDATE`, an `UPDLOCK` hint on mssql) inside a transaction (postgres, cockroachdb, mysql, mariadb, oracle, mssql); `isRowLockSupported` exposes that driver check.
-- A transaction helper (`runInTransaction`) that rejects when a caught failure aborted the transaction (postgres, cockroachdb).
+- A transaction helper (`runInTransaction`) that rejects when a caught failure aborted the transaction (postgres, cockroachdb; every driver with `abortOnFailure`), with `abort()` for a failure no statement raised and `serialized` for the sqlite family.
 - Driver error classifiers (`isDatabaseUniqueViolationError`, `isDatabaseForeignKeyViolationError`, `isDatabaseLockConflictError`) that read the vendor code wherever the driver puts it, and `readDatabaseErrorCode`, which returns that code as a plain token.
 - A seeder/factory system (similar to Laravel). The factory callback brings its own data generator; the library ships none.
 - Entity runtime helpers (`getEntityName`, `getEntityMetadata`, `getEntityPropertyNames`, `validateEntityJoinColumns`, `isEntityUnique`, `removeEntityDependents`) for downstream CRUD layers. `removeEntityDependents` removes cascaded rows through the repository, so subscribers fire.
