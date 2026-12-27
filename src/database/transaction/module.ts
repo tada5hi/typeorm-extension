@@ -113,7 +113,8 @@ export async function openTransaction<O>(
     } catch (e) {
         // An error of fn itself is the caller's, whatever its code is.
         if (finished && readDatabaseErrorCode(e) === TRANSACTION_ABORTED) {
-            throw DriverError.transactionAborted(failure ?? e);
+            // a stream can have failed since, during the probe
+            throw DriverError.transactionAborted(watch?.failure ?? failure ?? e);
         }
 
         throw e;

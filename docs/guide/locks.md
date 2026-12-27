@@ -199,9 +199,10 @@ helper does not notice.
 
 ### Abort on any failure
 
-Pass `abortOnFailure: true` to get one behaviour on every driver: any failed statement ends the transaction. Further
-statements are refused with a `DriverError` before they are sent, and the call rejects with one, also when the callback
-caught the error. The `cause` is the first failure. The callback gets an `abort` to end the transaction the same way
+Pass `abortOnFailure: true` to get one behaviour on every driver: any failed statement ends the transaction. An error
+the callback lets through is rethrown as it is. When the callback catches it, further statements are refused with a
+`DriverError` before they are sent, and the call rejects with one once the callback returns. Its `cause` is the first
+failure. The callback gets an `abort` to end the transaction the same way
 for a failure no statement raised:
 
 ```typescript
@@ -244,8 +245,8 @@ await runInTransaction(dataSource, async (manager, { abort }) => {
 
 ### On sqlite
 
-The sqlite drivers share one connection, so `runInTransaction` refuses them by default. If your code runs one
-transaction at a time on the data source, for example through a queue of its own, pass `serialized: true`: a
+The sqlite drivers share one connection, so `runInTransaction` refuses them by default. If your code runs nothing
+else on the data source while a transaction is open, for example through a queue of its own, pass `serialized: true`: a
 transaction is opened there as well, a throw rolls back and a result commits. Calls inside of it need the option
 too, to join or nest. Anything else sent on the data source meanwhile ends up in the same transaction.
 

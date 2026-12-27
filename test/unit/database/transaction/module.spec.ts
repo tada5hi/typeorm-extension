@@ -113,6 +113,8 @@ describe('src/database/transaction (watch)', () => {
         ['SAVEPOINT typeorm_1', { action: 'create', name: 'typeorm_1' }],
         ['RELEASE SAVEPOINT typeorm_1', { action: 'release', name: 'typeorm_1' }],
         ['ROLLBACK TO SAVEPOINT typeorm_2', { action: 'rollback', name: 'typeorm_2' }],
+        // by hand
+        ['ROLLBACK TO retry', { action: 'rollback', name: 'retry' }],
         // mssql
         ['SAVE TRANSACTION typeorm_1', { action: 'create', name: 'typeorm_1' }],
         ['ROLLBACK TRANSACTION typeorm_1', { action: 'rollback', name: 'typeorm_1' }],
@@ -719,11 +721,93 @@ describe('src/database/transaction (abortOnFailure, faked runner)', () => {
 
         vi.spyOn(queryRunner, 'stream').mockImplementation(async () => stream as any);
 
-        await runInTransaction(queryRunner.manager, async (manager) => {
+        let thrown : unknown;
+
+        const error = await runInTransaction(queryRunner.manager, async (manager) => {
             await manager.queryRunner!.stream('SELECT');
 
-            expect(() => stream.emit('error', boom)).toThrow(boom);
-        }, { abortOnFailure: true }).catch(() => undefined);
+            try {
+                stream.emit('error', boom);
+            } catch (e) {
+                thrown = e;
+            }
+        }, { abortOnFailure: true }).catch((e) => e);
+
+        expect(thrown).toBe(boom);
+        expect(error).toBeInstanceOf(DriverError);
+        expect(error.cause).toBe(boom);
+    });
+
+    it('should leave the error of a stream to a listener which is there', async () => {
+        const { dataSource } = create(() => []);
+        const queryRunner = dataSource.createQueryRunner();
+        const stream = new EventEmitter();
+        const listener = vi.fn();
+
+        vi.spyOn(queryRunner, 'stream').mockImplementation(async () => stream as any);
+
+        const error = await runInTransaction(queryRunner.manager, async (manager) => {
+            const output = await manager.queryRunner!.stream('SELECT');
+
+            // runs and is gone before any other listener
+            output.prependOnceListener('error', listener);
+            output.emit('error', boom);
+        }, { abortOnFailure: true }).catch((e) => e);
+
+        expect(listener).toHaveBeenCalledWith(boom);
+        expect(error).toBeInstanceOf(DriverError);
+        expect(error.cause).toBe(boom);
+    });
+
+    it('should refuse a stream queued behind a failure', async () => {
+        const { dataSource } = create(async (sql) => {
+            await new Promise((resolve) => {
+                setImmediate(resolve);
+            });
+
+            return failing(sql);
+        });
+        const queryRunner = dataSource.createQueryRunner();
+        const original = vi.spyOn(queryRunner, 'stream').mockImplementation(async () => new EventEmitter() as any);
+
+        let results : PromiseSettledResult<unknown>[] = [];
+
+        const error = await runInTransaction(queryRunner.manager, async (manager) => {
+            results = await Promise.allSettled([manager.query('FAIL'), manager.queryRunner!.stream('SELECT')]);
+        }, { abortOnFailure: true }).catch((e) => e);
+
+        expect(results.map((result) => result.status)).toEqual(['rejected', 'rejected']);
+        expect(original).not.toHaveBeenCalled();
+        expect(error).toBeInstanceOf(DriverError);
+        expect(error.cause).toBe(boom);
+    });
+
+    it('should keep the cause of an abort if a statement on its way ends the transaction', async () => {
+        const deadlock = Object.assign(new Error('Deadlock found'), { code: 'ER_LOCK_DEADLOCK' });
+        const { dataSource } = create(async (sql) => {
+            await new Promise((resolve) => {
+                setImmediate(resolve);
+            });
+
+            if (sql === 'UPDATE') {
+                throw deadlock;
+            }
+
+            return [];
+        }, 'mysql');
+        const first = new Error('refused reference');
+
+        const error = await runInTransaction(dataSource, async (manager, { abort }) => {
+            const pending = manager.query('UPDATE').catch(() => undefined);
+
+            // wait until it is sent
+            await Promise.resolve();
+            abort(first);
+            await pending;
+        }).catch((e) => e);
+
+        expect(error).toBeInstanceOf(DriverError);
+        expect(error.cause).toBe(first);
     });
 
     it('should leave the query runner unwatched after an abort without abortOnFailure', async () => {
@@ -731,12 +815,17 @@ describe('src/database/transaction (abortOnFailure, faked runner)', () => {
         const queryRunner = dataSource.createQueryRunner();
         const { query, stream } = queryRunner;
 
-        await runInTransaction(queryRunner.manager, async (manager, { abort }) => {
+        let refused : unknown;
+
+        const error = await runInTransaction(queryRunner.manager, async (manager, { abort }) => {
             abort(boom);
 
-            await expect(manager.queryRunner!.stream('SELECT')).rejects.toBeInstanceOf(DriverError);
-        }).catch(() => undefined);
+            refused = await manager.queryRunner!.stream('SELECT').catch((e) => e);
+        }).catch((e) => e);
 
+        expect(refused).toBeInstanceOf(DriverError);
+        expect(error).toBeInstanceOf(DriverError);
+        expect(error.cause).toBe(boom);
         expect(queryRunner.query).toBe(query);
         expect(queryRunner.stream).toBe(stream);
     });

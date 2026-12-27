@@ -30,7 +30,7 @@ const CODES_ENDING : Partial<Record<DataSourceOptions['type'], string[]>> = {
  * What a statement does to a savepoint, as typeorm spells it: mssql saves
  * and rolls back a `TRANSACTION`, and has no release.
  */
-const SAVEPOINT = /^(SAVEPOINT|SAVE TRANSACTION|RELEASE SAVEPOINT|ROLLBACK TO SAVEPOINT|ROLLBACK TRANSACTION) (\S+)$/;
+const SAVEPOINT = /^(SAVEPOINT|SAVE TRANSACTION|RELEASE SAVEPOINT|ROLLBACK TO SAVEPOINT|ROLLBACK TO|ROLLBACK TRANSACTION) (\S+)$/;
 
 export function readSavepointStatement(sql: string) : SavepointStatement | undefined {
     const match = SAVEPOINT.exec(sql);
@@ -206,14 +206,17 @@ export function watchStatements(
 
             if (code && codes.includes(code)) {
                 watch.ended = true;
-                watch.failure = e;
+                // an abort() can have come first, while this one was on its way
+                watch.failure ??= e;
             } else if (abortOnFailure) {
                 fail(e);
             } else if (code && code !== TRANSACTION_ABORTED) {
                 // The first one aborted the transaction. A later one can still
                 // have its own code, e.g. a syntax error.
-                watch.failure ??= e;
-                failedIn = savepoints.length;
+                if (watch.failure === undefined) {
+                    watch.failure = e;
+                    failedIn = savepoints.length;
+                }
             }
 
             throw e;
@@ -226,11 +229,16 @@ export function watchStatements(
             return send.call(queryRunner, sql, ...args);
         }
 
+        return enqueue(() => execute(sql, ...args));
+    };
+
+    // Run it once what was sent before is answered, where that matters.
+    const enqueue = <T>(run: () => Promise<T>) : Promise<T> => {
         if (!queued || running.getStore()) {
-            return execute(sql, ...args);
+            return run();
         }
 
-        const output = last.then(() => running.run(true, () => execute(sql, ...args)));
+        const output = last.then(() => running.run(true, run));
 
         last = output.catch(() => undefined);
 
@@ -238,11 +246,16 @@ export function watchStatements(
     };
 
     // A stream reports its failure as an event, after it has been handed out.
-    const streamed : QueryRunner['stream'] = async (...args) => {
+    const streamed : QueryRunner['stream'] = (...args) => {
         if (stopped) {
             return stream.apply(queryRunner, args);
         }
 
+        // only until it is handed out, not until it is read
+        return enqueue(() => open(...args));
+    };
+
+    const open : QueryRunner['stream'] = async (...args) => {
         if (watch.ended || watch.aborted) {
             throw DriverError.transactionAborted(watch.failure);
         }
@@ -256,16 +269,17 @@ export function watchStatements(
         try {
             const output = await stream.apply(queryRunner, args);
 
-            output.once('error', (e) => {
-                if (!stopped) {
-                    fail(e);
+            // Not a listener: one would keep an error nobody listens to
+            // from being thrown.
+            const { emit } = output;
+
+            output.emit = function emitWatched(this: unknown, event: string | symbol, ...input: any[]) {
+                if (event === 'error' && !stopped) {
+                    fail(input[0]);
                 }
 
-                // as if this listener was not there
-                if (output.listenerCount('error') === 0) {
-                    throw e;
-                }
-            });
+                return emit.call(this, event, ...input);
+            } as typeof emit;
 
             return output;
         } catch (e) {
