@@ -33,21 +33,21 @@ const CODES_ENDING : Partial<Record<DataSourceOptions['type'], string[]>> = {
 const SAVEPOINT = /^(SAVEPOINT|SAVE TRANSACTION|RELEASE SAVEPOINT|ROLLBACK TO SAVEPOINT|ROLLBACK TO|ROLLBACK TRANSACTION) (\S+)$/;
 
 export function readSavepointStatement(sql: string) : SavepointStatement | undefined {
-    const match = SAVEPOINT.exec(sql);
+    const [, keyword, name] = SAVEPOINT.exec(sql) ?? [];
 
-    if (!match) {
+    if (!keyword || !name) {
         return undefined;
     }
 
     let action : SavepointStatement['action'] = 'rollback';
 
-    if (match[1].startsWith('SAVE')) {
+    if (keyword.startsWith('SAVE')) {
         action = 'create';
-    } else if (match[1].startsWith('RELEASE')) {
+    } else if (keyword.startsWith('RELEASE')) {
         action = 'release';
     }
 
-    return { action, name: match[2] };
+    return { action, name };
 }
 
 /**
