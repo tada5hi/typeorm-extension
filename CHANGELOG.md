@@ -18,6 +18,18 @@
 * add create database  template support for postgres ([#1244](https://github.com/tada5hi/typeorm-extension/issues/1244)) ([d4d66d3](https://github.com/tada5hi/typeorm-extension/commit/d4d66d3eeb4477dcc15eacf2bbf4549f36906c01)), closes [#1226](https://github.com/tada5hi/typeorm-extension/issues/1226)
 * **postgres:** allow schema creation for postgres ([#1247](https://github.com/tada5hi/typeorm-extension/issues/1247)) ([986ff58](https://github.com/tada5hi/typeorm-extension/commit/986ff5883865a01c3a57ad742197e08aae80fbc7))
 
+## [4.10.0](https://github.com/tada5hi/typeorm-extension/compare/v4.9.0...v4.10.0) (2026-12-27)
+
+
+### Features
+
+* let runInTransaction abort on any failure, on every driver ([#1555](https://github.com/tada5hi/typeorm-extension/issues/1555)) ([a557d27](https://github.com/tada5hi/typeorm-extension/commit/a557d27110eb8363781ebe0198001b6c38af3653)), refs [#1554](https://github.com/tada5hi/typeorm-extension/issues/1554)
+
+
+### Bug Fixes
+
+* do not rely on the capture groups of a savepoint statement being set ([#1557](https://github.com/tada5hi/typeorm-extension/issues/1557)) ([3f7356d](https://github.com/tada5hi/typeorm-extension/commit/3f7356d9a358782fd638fe140a05d713a366ce6f))
+
 ## [4.9.0](https://github.com/tada5hi/typeorm-extension/compare/v4.8.0...v4.9.0) (2026-12-26)
 
 
