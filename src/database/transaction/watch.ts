@@ -51,16 +51,27 @@ export function readSavepointStatement(sql: string) : SavepointStatement | undef
 }
 
 /**
- * The watches open on a query runner, the innermost last.
+ * The watches open on a query runner, the innermost last. They are kept on
+ * the query runner itself, so they go with it. Not in its `data`: typeorm
+ * replaces that object for the time of a save() with a `data` option.
  */
-const WATCHES = new WeakMap<QueryRunner, StatementWatch[]>();
+function readStatementWatches(queryRunner: QueryRunner) : StatementWatch[] {
+    const key = Symbol.for('typeorm-extension:statement-watches');
+    const holder = queryRunner as QueryRunner & { [key: symbol]: StatementWatch[] | undefined };
+
+    if (!holder[key]) {
+        Object.defineProperty(holder, key, { value: [], enumerable: false });
+    }
+
+    return holder[key] as StatementWatch[];
+}
 
 /**
  * The watch of the innermost transaction the helper has open on the query
  * runner, which a joined call aborts.
  */
 export function findStatementWatch(queryRunner: QueryRunner | undefined) : StatementWatch | undefined {
-    return queryRunner ? WATCHES.get(queryRunner)?.at(-1) : undefined;
+    return queryRunner ? readStatementWatches(queryRunner).at(-1) : undefined;
 }
 
 /**
@@ -320,15 +331,15 @@ export function watchStatements(
             queryRunner.stream = stream;
         }
 
-        const watches = WATCHES.get(queryRunner);
-        const index = watches ? watches.indexOf(watch) : -1;
+        const watches = readStatementWatches(queryRunner);
+        const index = watches.indexOf(watch);
 
-        if (watches && index !== -1) {
+        if (index !== -1) {
             watches.splice(index, 1);
         }
     };
 
-    WATCHES.set(queryRunner, [...(WATCHES.get(queryRunner) ?? []), watch]);
+    readStatementWatches(queryRunner).push(watch);
 
     if (queued || DRIVERS_ABORTING.includes(type)) {
         install(abortOnFailure);
