@@ -197,6 +197,63 @@ Otherwise a failed statement usually undoes only itself on the other drivers, an
 wait timeout is such a failure on mysql and mariadb, unless the server runs with `innodb_rollback_on_timeout`, which the
 helper does not notice.
 
+### Abort on any failure
+
+Pass `abortOnFailure: true` to get one behaviour on every driver: any failed statement ends the transaction. An error
+the callback lets through is rethrown as it is. When the callback catches it, further statements are refused with a
+`DriverError` before they are sent, and the call rejects with one once the callback returns. Its `cause` is the first
+failure. The callback gets an `abort` to end the transaction the same way
+for a failure no statement raised:
+
+```typescript
+import type { DataSource } from 'typeorm';
+import { runInTransaction } from 'typeorm-extension';
+
+declare const dataSource: DataSource;
+declare class Order { id: number; customerId: number; }
+declare class Tag { name: string; }
+
+await runInTransaction(dataSource, async (manager, { abort }) => {
+    await manager.insert(Order, { id: 1, customerId: 7 });
+
+    try {
+        await manager.insert(Tag, { name: 'taken' });
+    } catch {
+        // swallowed: the call still rejects, and order 1 is not stored
+    }
+
+    // a check of your own
+    abort(new Error('Customer 7 does not exist.'));
+}, { abortOnFailure: true });
+```
+
+- Statements are sent one at a time: of several started together, those behind a failed one are refused.
+- A savepoint still confines a failure. Pass the option to a nested call (`join: false`) as well: it then rejects
+  when its callback caught a failure, and the outer transaction goes on. Without it, a failure caught inside the
+  nested call still ends the outer transaction, unless the savepoint is rolled back.
+- The option belongs to the call which opens the transaction or the savepoint. A joined call opens nothing, so the
+  option has no effect there, and its `abort` only makes the joined call reject, as if it had thrown. To end the
+  outer transaction from a joined call, let that error propagate.
+- `abort` works without `abortOnFailure` too. In a nested call it ends the savepoint only, and a savepoint never undoes
+  an `abort` of the call around it.
+- The errors of `queryRunner.stream()` count as well.
+- The `SELECT 1` before the commit is left out on the postgres family: the helper has seen every failure. It stays
+  when the callback opened a stream, whose failure can arrive late.
+- Statements sent on the raw client of `queryRunner.connect()` are not seen.
+- Without a transaction (`strict: false` on sqlite), `abort` only makes the call reject. Nothing is rolled back for
+  you.
+
+### On sqlite
+
+The sqlite drivers share one connection, so `runInTransaction` refuses them by default. If your code runs nothing
+else on the data source while a transaction is open, for example through a queue of its own, pass `serialized: true`: a
+transaction is opened there as well, a throw rolls back and a result commits. Calls inside of it need the option
+too, to join or nest. Anything else sent on the data source meanwhile ends up in the same transaction.
+
+Without `abortOnFailure` a caught failure does not stop the commit on sqlite: the other writes are stored.
+
+### Nesting
+
 An entity manager already in a transaction is joined by default. Pass `join: false` to nest a savepoint, so a failure
 can be caught without losing the outer transaction:
 
@@ -229,12 +286,14 @@ await runInTransaction(dataSource, async (manager) => {
   transaction, which on postgres and cockroachdb still rejects if a statement failed.
 - Only the call which opened the transaction checks it. When you pass the manager of typeorm's own `transaction()`, the
   helpers join it and nothing checks its commit.
-- The check costs one `SELECT 1` per transaction, on the postgres family only (postgres, cockroachdb, aurora-postgres).
+- The check costs one `SELECT 1` per transaction, on the postgres family only (postgres, cockroachdb, aurora-postgres),
+  and with `abortOnFailure` only after a stream.
 - `join: false` throws a `DriverError` inside an open transaction on sap and spanner, where typeorm has no savepoints.
 - `better-sqlite3` and the other sqlite drivers share one connection, so a transaction would mix with whatever else
   runs on it, and typeorm has no transactions on mongodb. Both throw a `DriverError` before the callback is called.
   Pass `{ strict: false }` to run the callback without opening one there, for example in a test suite: a throw then
-  does not undo earlier writes. A manager already in a transaction stays in it, also with `join: false`.
+  does not undo earlier writes. A manager already in a transaction stays in it, also with `join: false`. On the sqlite
+  drivers `{ serialized: true }` opens one instead, see [On sqlite](#on-sqlite).
 
 For the options, see [runInTransaction](./database-api-reference#runintransaction) and
 [TransactionOptions](./database-api-reference#transactionoptions).
@@ -245,4 +304,4 @@ For the options, see [runInTransaction](./database-api-reference#runintransactio
 |--------------------|-----------------------------------------------------------------------------------------------------------------------|
 | `withDatabaseLock` | `postgres`, `mysql`, `mariadb` (otherwise throws, or runs unlocked if not `strict`)                                   |
 | `withLockedEntity` | `postgres`, `cockroachdb`, `mysql`, `mariadb`, `oracle`, `mssql` (otherwise throws, or runs unlocked if not `strict`) |
-| `runInTransaction` | all but the sqlite family and `mongodb` (otherwise throws, or runs without opening one if not `strict`)                  |
+| `runInTransaction` | all but `mongodb`, the sqlite family with `serialized` (otherwise throws, or runs without opening one if not `strict`) |

@@ -2,7 +2,7 @@ import type { DataSource, DataSourceOptions, EntityManager } from 'typeorm';
 import { InstanceChecker } from 'typeorm';
 import { DriverError } from '../../errors';
 import { readDatabaseErrorCode } from '../error';
-import type { StatementWatch, TransactionOptions } from './types';
+import type { StatementWatch, TransactionContext, TransactionOptions } from './types';
 import { DRIVERS_ABORTING, TRANSACTION_ABORTED, watchStatements } from './watch';
 
 /**
@@ -33,13 +33,45 @@ export function isTransactionIsolated(type: DataSourceOptions['type']) : boolean
 }
 
 /**
+ * Run the callback in a call which opens no transaction (none at all, or a
+ * joined one): an abort can only make the call reject.
+ */
+async function runUnopened<O>(
+    manager: EntityManager,
+    fn: (manager: EntityManager, context: TransactionContext) => Promise<O>,
+) : Promise<O> {
+    let aborted = false;
+    let failure : unknown;
+
+    const output = await fn(manager, {
+        abort: (error) => {
+            if (aborted) {
+                return;
+            }
+
+            aborted = true;
+            failure = error;
+        },
+    });
+
+    if (aborted) {
+        throw DriverError.transactionAbortedUnopened(failure);
+    }
+
+    return output;
+}
+
+/**
  * Open a transaction (a savepoint, if one is already open on the manager)
- * and refuse to commit it after a failed statement aborted or ended it.
+ * and refuse to commit it after a failure aborted or ended it.
  */
 export async function openTransaction<O>(
     manager: EntityManager,
-    fn: (manager: EntityManager) => Promise<O>,
+    fn: (manager: EntityManager, context: TransactionContext) => Promise<O>,
+    options: Pick<TransactionOptions, 'abortOnFailure'> = {},
 ) : Promise<O> {
+    const abortOnFailure = !!options.abortOnFailure;
+
     const probe = DRIVERS_ABORTING.includes(manager.dataSource.options.type) &&
         !manager.queryRunner?.isTransactionActive;
 
@@ -49,28 +81,30 @@ export async function openTransaction<O>(
 
     try {
         return await manager.transaction(async (transaction) => {
-            watch = watchStatements(transaction);
+            const current = watchStatements(transaction, { abortOnFailure });
+
+            watch = current;
 
             let output : O;
 
             try {
-                output = await fn(transaction);
+                output = await fn(transaction, { abort: current.abort });
             } finally {
-                if (watch) {
-                    watch.finished = true;
-                }
+                current.finished = true;
             }
 
             finished = true;
             // rolling back this call's own savepoint clears it
-            failure = watch?.failure;
+            failure = current.failure;
 
-            if (watch?.ended) {
-                throw DriverError.transactionAborted(watch.failure);
+            if (current.ended || current.aborted) {
+                throw DriverError.transactionAborted(current.failure);
             }
 
-            // A savepoint needs no probe: its release fails when aborted.
-            if (probe) {
+            // A savepoint needs no probe: its release fails when aborted. With
+            // abortOnFailure every failure has been seen, but that of a
+            // stream which is still open.
+            if (probe && (!abortOnFailure || current.streamed)) {
                 await transaction.query('SELECT 1');
             }
 
@@ -79,7 +113,8 @@ export async function openTransaction<O>(
     } catch (e) {
         // An error of fn itself is the caller's, whatever its code is.
         if (finished && readDatabaseErrorCode(e) === TRANSACTION_ABORTED) {
-            throw DriverError.transactionAborted(failure ?? e);
+            // a stream can have failed since, during the probe
+            throw DriverError.transactionAborted(watch?.failure ?? failure ?? e);
         }
 
         throw e;
@@ -101,36 +136,43 @@ export async function openTransaction<O>(
  * it. Elsewhere a failed statement usually undoes only itself, and the other
  * writes are committed.
  *
+ * With `abortOnFailure` any failed statement ends the transaction, on every
+ * driver: further statements are refused before they are sent, and the call
+ * rejects. The callback can end it the same way for a failure no statement
+ * raised, through the `abort` of its second argument.
+ *
  * A transaction open on the entity manager is joined: the callback runs in
  * it, and only the call which opened it commits, checks or rolls back. Pass
  * `join: false` to nest a savepoint, which confines a failure.
  *
- * @throws DriverError if a failed statement aborted the transaction (its
- * error is the `cause`), and on a driver whose connections can not
- * isolate a transaction (the sqlite family, mongodb), unless `strict` is false:
- * no transaction is opened then, and `join` has no effect.
+ * @throws DriverError if a failure aborted the transaction (it is the
+ * `cause`), and on a driver whose connections can not isolate a transaction
+ * (the sqlite family, mongodb), unless `strict` is false: no transaction is
+ * opened then, and `join` has no effect. `serialized` opens one on the
+ * sqlite family.
  * @throws DriverError for `join: false` in an open transaction on sap and
  * spanner, which have no savepoints in typeorm.
  */
 export async function runInTransaction<O>(
     source: DataSource | EntityManager,
-    fn: (manager: EntityManager) => Promise<O>,
+    fn: (manager: EntityManager, context: TransactionContext) => Promise<O>,
     options: TransactionOptions = {},
 ) : Promise<O> {
     const manager = InstanceChecker.isDataSource(source) ? source.manager : source;
     const { type } = manager.dataSource.options;
 
-    if (!isTransactionIsolated(type)) {
+    // mongodb has nothing to open, whatever the caller promises
+    if (!isTransactionIsolated(type) && (!options.serialized || type === 'mongodb')) {
         if (options.strict !== false) {
             throw DriverError.transactionNotSupported(type);
         }
 
-        return fn(manager);
+        return runUnopened(manager, fn);
     }
 
     if (manager.queryRunner?.isTransactionActive) {
         if (options.join !== false) {
-            return fn(manager);
+            return runUnopened(manager, fn);
         }
 
         if (DRIVERS_WITHOUT_SAVEPOINT.includes(type)) {
@@ -138,5 +180,5 @@ export async function runInTransaction<O>(
         }
     }
 
-    return openTransaction(manager, fn);
+    return openTransaction(manager, fn, options);
 }
