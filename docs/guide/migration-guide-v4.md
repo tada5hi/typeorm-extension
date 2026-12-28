@@ -155,7 +155,7 @@ submodule did and fixes long-standing limitations (nested `and` / `or` filter co
 operator family, collision-free join aliases).
 
 Follow the official migration guide:
-[https://rapiq.tada5hi.net/guide/migration-typeorm-extension](https://rapiq.tada5hi.net/guide/migration-typeorm-extension)
+[https://rapiq.dev/guide/migration-typeorm-extension](https://rapiq.dev/guide/migration-typeorm-extension)
 
 Notes:
 

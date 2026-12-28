@@ -10,7 +10,7 @@ the dedicated TypeORM adapter of the [rapiq](https://github.com/tada5hi/rapiq) v
 :::
 
 To move over, follow the official migration guide:
-[https://rapiq.tada5hi.net/guide/migration-typeorm-extension](https://rapiq.tada5hi.net/guide/migration-typeorm-extension)
+[https://rapiq.dev/guide/migration-typeorm-extension](https://rapiq.dev/guide/migration-typeorm-extension)
 
 See also the [v4 migration guide](./migration-guide-v4.md#query-submodule-removed) of this package.
 
@@ -18,6 +18,6 @@ If you still need the old `applyQuery` path (e.g. on typeorm `0.3.x`), stay on `
 
 ::: info Scheduled for removal
 This page is kept during the v4 release cycle to route former `applyQuery` users to the successor.
-With the next major release (v5) it will be removed; the [rapiq documentation](https://rapiq.tada5hi.net)
+With the next major release (v5) it will be removed; the [rapiq documentation](https://rapiq.dev)
 is the canonical reference.
 :::

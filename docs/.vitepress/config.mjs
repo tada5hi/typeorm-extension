@@ -42,7 +42,13 @@ export default defineConfig({
                         { text: 'GitHub', link: 'https://github.com/tada5hi/typeorm-extension' },
                         { text: 'npm', link: 'https://www.npmjs.com/package/typeorm-extension' },
                         { text: 'Changelog', link: 'https://github.com/tada5hi/typeorm-extension/blob/master/CHANGELOG.md' },
-                        { text: 'rapiq (query successor)', link: 'https://rapiq.tada5hi.net' },
+                    ],
+                },
+                {
+                    title: 'Related Projects',
+                    links: [
+                        { text: 'rapiq: REST queries for TypeORM', link: 'https://rapiq.dev' },
+                        { text: 'Authup: self-hosted IAM', link: 'https://authup.org' },
                     ],
                 },
             ],
