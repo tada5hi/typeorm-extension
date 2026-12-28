@@ -82,6 +82,7 @@ await withDatabaseLock(dataSource, 'migrations', async () => {
 - [Why typeorm-extension?](#why-typeorm-extension)
 - [Installation](#installation)
 - [Documentation](#documentation)
+- [Related Projects](#related-projects)
 - [Usage](#usage)
   - [CLI](#cli)
     - [Options](#cli-options)
@@ -132,6 +133,15 @@ use [faker](https://fakerjs.dev/guide/) (`npm install @faker-js/faker`).
 ## Documentation
 
 To read the docs, visit [https://typeorm-extension.tada5hi.net](https://typeorm-extension.tada5hi.net)
+
+## Related Projects
+
+By the same author, and built to work with TypeORM:
+
+| Project | What it adds |
+|---------|--------------|
+| [rapiq](https://rapiq.dev) | Filters, sorting, paging, sparse fields and relations for your REST list endpoints, validated against a schema and applied to a TypeORM `SelectQueryBuilder`. |
+| [Authup](https://authup.org) | A self-hosted identity and access management server: OAuth 2.0, OpenID Connect, roles and permissions. It uses this package itself, for example `withDatabaseLock()` around its migrations. |
 
 ## Usage
 
@@ -1065,15 +1075,15 @@ app.get('/users', async (req, res) => {
 ```
 
 A production-shaped version with strict schema-violation handling (`throwOnFailure`) is in the
-[Express + TypeORM recipe](https://rapiq.tada5hi.net/guide/recipes/express-typeorm); the client side is covered by the
-[frontend recipe](https://rapiq.tada5hi.net/guide/recipes/frontend).
+[Express + TypeORM recipe](https://rapiq.dev/guide/recipes/express-typeorm); the client side is covered by the
+[frontend recipe](https://rapiq.dev/guide/recipes/frontend).
 
 To move over from the removed submodule, follow the migration guide:
-[https://rapiq.tada5hi.net/guide/migration-typeorm-extension](https://rapiq.tada5hi.net/guide/migration-typeorm-extension)
+[https://rapiq.dev/guide/migration-typeorm-extension](https://rapiq.dev/guide/migration-typeorm-extension)
 
 > **Note**: This section is kept during the v4 release cycle to route former `applyQuery` users to the
 > successor. With the next major release (v5) it will be removed from the README and docs; the
-> [rapiq documentation](https://rapiq.tada5hi.net) is the canonical reference.
+> [rapiq documentation](https://rapiq.dev) is the canonical reference.
 
 ## API
 
@@ -1114,7 +1124,7 @@ docs site has the signatures and option types.
   existing once the connection succeeds.
 - **Seed tracking is off by default.** Without `seedTracking` (or a seeder's `track = true`) every seeder runs on every
   `seed run`. Seeders found by a glob pattern run in alphabetical order of their file names.
-- **The `Query` section is temporary.** It will be removed in v5; the [rapiq documentation](https://rapiq.tada5hi.net) is
+- **The `Query` section is temporary.** It will be removed in v5; the [rapiq documentation](https://rapiq.dev) is
   the reference.
 
 ## Contributing
