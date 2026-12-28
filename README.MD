@@ -1036,6 +1036,9 @@ import { useDataSource } from 'typeorm-extension';
 import { codec } from './codec';
 import { User } from './entities';
 
+// Express 5 no longer nests page[limit]=10 by default, and the codec would ignore it
+app.set('query parser', 'extended');
+
 /**
  * Get many users.
  *
